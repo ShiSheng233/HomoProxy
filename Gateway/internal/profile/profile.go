@@ -27,23 +27,28 @@ type Input struct {
 	// Sources is the current address ownership snapshot, keyed by MAC.
 	// Historical leases and tentative addresses do not belong in this map.
 	Sources map[string][]netip.Addr
+	// The gateway can supply an authenticated IP-to-MAC table separately
+	// from the route rules. The local packet tunnel has no such table.
+	DynamicNeighbors bool
 }
 
 type object = map[string]any
 
 type compiler struct {
-	c         *control.Settings
-	input     Input
-	subnet    netip.Prefix
-	tunnel4   netip.Prefix
-	tunnel6   netip.Prefix
-	hostIPs   map[netip.Addr]bool
-	fakePools []netip.Prefix
-	outs      map[string]object
-	servers   map[string]object
-	sets      map[string]bool
-	addresses map[string][]string
-	refs      map[string][]string
+	c             *control.Settings
+	input         Input
+	subnet        netip.Prefix
+	tunnel4       netip.Prefix
+	tunnel6       netip.Prefix
+	hostIPs       map[netip.Addr]bool
+	fakePools     []netip.Prefix
+	outs          map[string]object
+	servers       map[string]object
+	sets          map[string]bool
+	addresses     map[string][]string
+	neighbors     map[string]string
+	usesNeighbors bool
+	refs          map[string][]string
 	// Bound the expansion of repeated source-MAC matches before marshaling.
 	remaining int
 }
@@ -82,11 +87,15 @@ func build(c *control.Settings, raw string, input Input, book *api.RouteBook) (s
 	if err = validateSections(root); err != nil {
 		return "", err
 	}
-	if err = b.indexSources(); err != nil {
-		return "", err
-	}
 	dns, err := section(root, "dns")
 	if err != nil {
+		return "", err
+	}
+	// Direct UDP DNS interception can skip the router's neighbor lookup.
+	// Preserve CIDR expansion for those configurations, including nested
+	// DNS predicates. The MAC table is exclusively for household traffic.
+	b.input.DynamicNeighbors = input.DynamicNeighbors && !input.Local && !hasMACRule(dns["rules"])
+	if err = b.indexSources(); err != nil {
 		return "", err
 	}
 	if err = b.reserveFakePools(dns); err != nil {
@@ -110,6 +119,12 @@ func build(c *control.Settings, raw string, input Input, book *api.RouteBook) (s
 	}
 	if err = b.routes(route, book); err != nil {
 		return "", err
+	}
+	if b.usesNeighbors {
+		route["find_neighbor"] = true
+		if book != nil {
+			book.Neighbors = b.neighbors
+		}
 	}
 	// Only these sections enter the worker. In particular, never copy
 	// extension APIs, subscriptions' log targets, or service definitions.
@@ -407,7 +422,10 @@ func (b *compiler) routes(route object, book *api.RouteBook) error {
 		if b.outs[d.Outbound] == nil {
 			return errors.New("设备设置引用的出口已不存在")
 		}
-		if !b.input.Local && d.Managed && len(b.addresses[mac]) != 0 {
+		if !b.input.Local && d.Managed && b.input.DynamicNeighbors {
+			b.usesNeighbors = true
+			emit(object{"source_mac_address": []string{mac}, "action": "route", "outbound": d.Outbound}, "device", 0, mac)
+		} else if !b.input.Local && d.Managed && len(b.addresses[mac]) != 0 {
 			emit(object{"source_ip_cidr": b.addresses[mac], "action": "route", "outbound": d.Outbound}, "device", 0, mac)
 		}
 	}

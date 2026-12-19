@@ -12,6 +12,17 @@ import (
 	"golang.org/x/net/idna"
 )
 
+func hasMACRule(raw any) bool {
+	rules, _ := raw.([]any)
+	for _, v := range rules {
+		r, _ := v.(object)
+		if _, ok := r["source_mac_address"]; ok || hasMACRule(r["rules"]) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *compiler) indexSources() error {
 	for mac, p := range b.c.Devices {
 		m, err := lan.ParseMAC(mac)
@@ -21,6 +32,9 @@ func (b *compiler) indexSources() error {
 	}
 	if b.input.Local {
 		return nil
+	}
+	if b.input.DynamicNeighbors {
+		b.neighbors = make(map[string]string)
 	}
 	owners := make(map[netip.Addr]string)
 	for key, addresses := range b.input.Sources {
@@ -32,7 +46,7 @@ func (b *compiler) indexSources() error {
 		for _, addr := range addresses {
 			// Link-local addresses belong to neighbor discovery. They cannot
 			// appear as proxy traffic, and neither can the Mac or VM itself.
-			if !addr.IsGlobalUnicast() || addr.Is4In6() || addr.Zone() != "" || addr == b.input.DNS6 || !b.c.Ipv6 && addr.Is6() {
+			if !addr.IsGlobalUnicast() || addr.Is4In6() || addr.Zone() != "" || b.hostIPs[addr] || !b.c.Ipv6 && addr.Is6() {
 				continue
 			}
 			if addr.Is4() && (!b.subnet.Contains(addr) || addr == b.subnet.Addr() || !b.subnet.Contains(addr.Next()) ||
@@ -47,7 +61,11 @@ func (b *compiler) indexSources() error {
 			}
 			owners[addr] = key
 			if managed {
-				b.addresses[key] = append(b.addresses[key], netip.PrefixFrom(addr, addr.BitLen()).String())
+				if b.input.DynamicNeighbors {
+					b.neighbors[addr.String()] = key
+				} else {
+					b.addresses[key] = append(b.addresses[key], netip.PrefixFrom(addr, addr.BitLen()).String())
+				}
 			}
 		}
 		slices.Sort(b.addresses[key])
@@ -95,6 +113,14 @@ func (b *compiler) exception(rule *control.Rule) (object, error) {
 		m, err := lan.ParseMAC(rule.Mac)
 		if err != nil || m.String() != rule.Mac {
 			return nil, errors.New("设备地址无效")
+		}
+		if b.input.DynamicNeighbors {
+			if !b.c.Devices[rule.Mac].GetManaged() {
+				return nil, nil
+			}
+			b.usesNeighbors = true
+			r["source_mac_address"] = []string{rule.Mac}
+			break
 		}
 		sources := b.addresses[rule.Mac]
 		if b.input.Local || len(sources) == 0 {
@@ -181,6 +207,19 @@ func (b *compiler) rewriteRule(r object, dns, nested bool) error {
 	names, err := stringsOf(matches)
 	if err != nil {
 		return err
+	}
+	if b.input.DynamicNeighbors && !dns {
+		for i, name := range names {
+			m, err := lan.ParseMAC(name)
+			if err != nil {
+				return errors.New("MAC 地址无效")
+			}
+			names[i] = m.String()
+		}
+		b.usesNeighbors = true
+		slices.Sort(names)
+		r["source_mac_address"] = slices.Compact(names)
+		return nil
 	}
 	var cidrs []string
 	for _, name := range names {

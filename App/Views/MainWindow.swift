@@ -28,10 +28,12 @@ import AppKit
         win.isReleasedWhenClosed = false
         win.title = Page.overview.rawValue
         win.titleVisibility = .visible
+        win.titlebarAppearsTransparent = true
         win.toolbarStyle = .unified
         win.contentMinSize = NSSize(width: 860, height: 555)
         if !model.isPreview { win.setFrameAutosaveName("HomoProxyWindow") }
         content.view = canvas
+        canvas.onTintChange = { [weak sidebar] tint in sidebar?.transitionTint = tint }
         let item = NSSplitViewItem(sidebarWithViewController: sidebar)
         item.minimumThickness = 182; item.maximumThickness = 248; item.canCollapse = true
         item.preferredThicknessFraction = 0.21
@@ -51,7 +53,7 @@ import AppKit
         if let screen, cached[page] === screen { screen.render(force: false); return }
         current = page
         sidebar.mark(page)
-        canvas.page = page
+        canvas.change(to:page, animated:animate)
         window?.title = page.rawValue
         screen?.view.removeFromSuperview(); screen?.removeFromParent()
         let route: (Page) -> Void = { [weak self] value in self?.show(value) }
@@ -131,9 +133,15 @@ import AppKit
         button.isEnabled = !model.busy
     }
     #if DEBUG
+    func beginSample(to page: Page) {
+        guard model.isPreview else { return }
+        canvas.beginSample(to:page)
+        show(page)
+    }
     func sampleTransition(at fraction:Double) {
         guard model.isPreview else {return}
-        let arrival = min(1,max(0,fraction))
+        canvas.sample(at:fraction)
+        let arrival = min(1,max(0,fraction * TabTransition.duration / InteractionTiming.page))
         screen?.view.alphaValue = 0.50 + 0.50 * (1 - pow(1 - arrival,3))
     }
     func samplePolicy(at fraction: Double) -> CGFloat {
@@ -159,6 +167,9 @@ import AppKit
 @MainActor private final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private let tintView = SidebarTint()
+    var transitionTint: PageTint? {
+        didSet { tintView.transitionTint = transitionTint; tintView.needsDisplay = true }
+    }
     var choose: ((Page) -> Void)?
     private var syncing = false
     override func loadView() {
@@ -221,6 +232,7 @@ import AppKit
 @MainActor private final class SidebarTint:NSView {
     weak var table: NSTableView?
     var page: Page = .overview
+    var transitionTint: PageTint?
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -229,7 +241,7 @@ import AppKit
 
     override func draw(_ dirtyRect:NSRect) {
         let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
-        let tint = PageTint(page, dark:dark)
+        let tint = transitionTint ?? PageTint(page, dark:dark)
         let shades = [tint.top.withAlphaComponent(0.46), tint.top.withAlphaComponent(0.18), tint.bottom.withAlphaComponent(0.25)]
         NSGradient(colors:shades)?.draw(in:bounds,angle:-70)
         guard let table, table.selectedRow >= 0 else { return }

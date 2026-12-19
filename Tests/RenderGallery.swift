@@ -46,6 +46,27 @@ extension NSApplication {
     /// Verify the background itself, independently of time labels, graph
     /// samples, foreground controls, and the system window material.
     static func verifyPageTints(_ appearance: NSAppearance) throws {
+        var routes = TabTransition.Routes()
+        var previous: [Page: TabTransition.Arc] = [:]
+        var last = routes.next(for:.overview)
+        for step in 0..<200 {
+            let tab: Page = step.isMultiple(of:2) ? .devices : .overview
+            let arc = routes.next(for:tab)
+            guard abs(last.origin-arc.origin) > 0.16 else { throw Validation.message("连续两次切换的起点太近。") }
+            if let old = previous[tab] {
+                guard abs(old.reach-arc.reach) > 0.10, abs(old.bend-arc.bend) > 0.38 else {
+                    throw Validation.message("返回同一页面的路径重复。")
+                }
+            }
+            for i in 0...20 {
+                let point = arc.center(CGFloat(i) / 20)
+                guard (0...0.4).contains(point.x), (0...1).contains(point.y) else {
+                    throw Validation.message("切换颜色超出了侧栏附近的范围。")
+                }
+            }
+            last = arc
+            previous[tab] = arc
+        }
         let canvas = AmbientCanvas()
         let holder = NSWindow(contentRect:NSRect(x:0,y:0,width:360,height:200),
                               styleMask:.borderless,backing:.buffered,defer:true)
@@ -54,10 +75,10 @@ extension NSApplication {
         holder.contentView = canvas
         var captured: [Page:Data] = [:]
         func sample(_ page: Page) throws -> Data {
-            canvas.page = page
+            canvas.change(to:page,animated:false)
             canvas.needsDisplay = true
             settle(holder)
-            guard !holder.isVisible, canvas.subviews.isEmpty, canvas.layer?.animationKeys()?.isEmpty != false else {
+            guard !holder.isVisible, canvas.isAtRest, canvas.subviews.isEmpty, canvas.layer?.animationKeys()?.isEmpty != false else {
                 throw Validation.message("背景有额外的动画或视图。")
             }
             return try png(canvas,scale:1)
@@ -73,6 +94,20 @@ extension NSApplication {
         for page in Page.allCases {
             let returned = try sample(page)
             guard captured[page] == returned else { throw Validation.message("再次进入页面后背景不同。") }
+        }
+        for page in Page.allCases where page != .devices {
+            canvas.beginSample(to:page)
+            canvas.sample(at:0.4)
+            let interrupted = try png(canvas,scale:1)
+            guard captured[page] != interrupted else { throw Validation.message("页面切换缺少颜色过渡。") }
+            canvas.beginSample(to:.devices)
+            guard try png(canvas,scale:1) == interrupted else {
+                throw Validation.message("快速切换时背景未从上一帧继续。")
+            }
+            canvas.sample(at:1)
+            guard canvas.isAtRest, try png(canvas,scale:1) == captured[.devices] else {
+                throw Validation.message("切换结束后背景仍在变化。")
+            }
         }
         print("\(appearance.name.rawValue) 下 \(captured.count) 个页面的背景在停留和返回时完全一致。")
     }
@@ -122,8 +157,8 @@ extension NSApplication {
     /// window on screen, run the application delegate, or load the user's store.
     static func motion(in directory: URL) throws {
         let fps = 25
-        let transitionFrames = Int((Double(fps) * InteractionTiming.page).rounded(.up))
-        let pages: [Page] = [.devices, .profile, .overview]
+        let transitionFrames = Int((Double(fps) * TabTransition.duration).rounded(.up))
+        let pages: [Page] = [.devices, .overview, .devices, .connections, .profile, .overview]
         let manifest = directory.appending(path: "motion.txt")
         try Data("rendering\n".utf8).write(to: manifest, options: .atomic)
         guard NSApp.activationPolicy() == .prohibited, let theme = NSAppearance(named: .aqua) else {
@@ -167,7 +202,7 @@ extension NSApplication {
         let opening = try capture()
         try write(opening, copies: fps)
         for destination in pages {
-            host.show(destination)
+            host.beginSample(to:destination)
             settle(window)
             var finalFrame = Data()
             for sample in 0..<transitionFrames {
@@ -175,13 +210,13 @@ extension NSApplication {
                     // Center each exposure in its frame interval, with the
                     // last sample explicitly settled at the destination.
                     let time = (Double(sample) + 0.5) / Double(fps)
-                    let fraction = sample == transitionFrames - 1 ? 1.0 : min(1, time / InteractionTiming.page)
+                    let fraction = sample == transitionFrames - 1 ? 1.0 : min(1, time / TabTransition.duration)
                     host.sampleTransition(at: fraction)
                     finalFrame = try capture()
                     try write(finalFrame)
                 }
             }
-            try write(destination == .overview ? opening : finalFrame, copies: fps)
+            try write(destination == .overview ? opening : finalFrame, copies: 18)
             guard destination == .profile else { continue }
             // Assert that the real control reflows its layout, including after
             // reversing. A fade with an empty strip would fail this check.

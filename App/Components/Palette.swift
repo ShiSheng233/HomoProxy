@@ -43,7 +43,9 @@ extension Page {
 /// Sidebar and detail pane derive the same fixed colors independently.
 struct PageTint {
     let top, middle, bottom, corner: NSColor
+}
 
+extension PageTint {
     init(_ page: Page, dark: Bool) {
         let overview = page == .overview
         func color(_ offset: CGFloat, _ saturation: CGFloat, _ brightness: CGFloat) -> NSColor {

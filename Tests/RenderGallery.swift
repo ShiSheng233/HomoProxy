@@ -151,6 +151,66 @@ extension NSApplication {
         }
         guard heights[1] > heights[0] + 300 else { throw Validation.message("放大窗口时表格未跟随拉伸。") }
         print("\(page.rawValue)卡片高度 \(heights)，左右和底部间距均为 24 点。")
+        try verifyListActions(screen, header:header, body:body)
+    }
+
+    static func verifyListActions(_ screen: Screen, header: NSView, body: NSView) throws {
+        func find<T: NSView>(_ type:T.Type, in view:NSView) -> T? {
+            if let candidate = view as? T { return candidate }
+            for child in view.subviews {
+                if let found = find(type,in:child) { return found }
+            }
+            return nil
+        }
+        guard screen.model.isPreview, NSApp.activationPolicy() == .prohibited, screen.view.window?.isVisible == false,
+              let table = find(NSTableView.self,in:body), let segment = find(NSSegmentedControl.self,in:header),
+              let search = find(NSSearchField.self,in:header) else {
+            throw Validation.message("离线列表控件不可用。")
+        }
+        func select(_ index:Int) throws {
+            segment.selectedSegment = index
+            guard segment.target === screen, segment.sendAction(segment.action,to:screen) else {
+                throw Validation.message("分段控件未连接到对应页面。")
+            }
+        }
+        func query(_ text:String) {
+            search.stringValue = text
+            search.delegate?.controlTextDidChange?(Notification(name:NSControl.textDidChangeNotification,object:search))
+        }
+        if screen is ConnectionsScreen {
+            let count = table.numberOfRows
+            guard count == 6 else { throw Validation.message("连接列表初始条数错误。") }
+            table.moveColumn(0,toColumn:2)
+            table.reloadData()
+            func value(_ name:String) -> String? {
+                let index = table.column(withIdentifier:.init(name))
+                guard index >= 0 else { return nil }
+                return (table.view(atColumn:index,row:0,makeIfNecessary:true) as? FlowCell)?.value.stringValue
+            }
+            guard value("来源") == "192.168.1.32", value("目标") == "video.example",
+                  value("命中规则") == "例外规则 #1" else { throw Validation.message("连接列重排后错位。") }
+            query("video.example")
+            guard table.numberOfRows == 2 else { throw Validation.message("域名过滤不正确。") }
+            try select(1)
+            guard table.numberOfRows == 0 else { throw Validation.message("本机列表残留了家庭网关的连接。") }
+            try select(0)
+            query("")
+            guard table.numberOfRows == count else { throw Validation.message("网关连接未恢复。") }
+            print("已核对拖动列、按域名搜索及本机与网关切换。")
+        } else if screen is DevicesScreen {
+            try select(2)
+            guard table.numberOfRows == 3 else { throw Validation.message("直连设备筛选错误。") }
+            try select(1)
+            guard table.numberOfRows == 5 else { throw Validation.message("接管设备筛选错误。") }
+            query("192.168.1.116")
+            guard table.numberOfRows == 1, table.selectedRow == 0 else { throw Validation.message("设备搜索未选中唯一结果。") }
+            query("no-such-device.invalid")
+            guard table.numberOfRows == 0, table.selectedRow == -1 else { throw Validation.message("空结果沿用了设备选择。") }
+            query("")
+            try select(0)
+            guard table.numberOfRows == 8 else { throw Validation.message("设备列表未恢复。") }
+            print("已核对设备筛选、按地址搜索、空结果和恢复。")
+        }
     }
 
     /// Sample the real view hierarchy on a synthetic clock. Never order the

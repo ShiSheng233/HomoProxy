@@ -8,9 +8,14 @@ import UserNotifications
         let events = model.status.events
         let current = model.status
         let t = current.traffic
+        let ipv6: String
+        if !model.connected { ipv6 = "未确认" }
+        else if !model.displayedSettings.ipv6 { ipv6 = "已关闭" }
+        else if !model.running { ipv6 = model.homeRequested ? "等待恢复" : "未运行" }
+        else if !current.ipv6Ready { ipv6 = "未就绪" }
+        else { ipv6 = current.routerSeen ? "已发现路由器" : "等待路由器" }
         let values: [String] = [
-            model.serviceName, model.dhcpName,
-            !model.running ? "未确认" : !current.ipv6Ready ? "未就绪" : current.routerSeen ? "已发现路由器" : "等待路由器",
+            model.serviceName, model.dhcpName, ipv6,
             !model.running || !t.running ? "未确认" : "失败 \(t.dnsFailures) 次",
             !model.running || !t.running ? "未确认" : "失败 \(t.proxyFailures) 次",
             model.tunnel.title
@@ -64,6 +69,10 @@ import UserNotifications
     private let search = NSSearchField()
     private let scope = NSSegmentedControl(labels:["网关","本机"], trackingMode:.selectOne,target:nil,action:nil)
     private let table = NSTableView()
+    private static let columns: [(String, CGFloat)] = [
+        ("来源",110),("目标",144),("命中规则",96),("出口",75),
+        ("类型",48),("下载",70),("上传",70),("状态",52)
+    ]
     private var flows = [HP_Flow]()
     private lazy var details = ActionButton("连接路径",symbol:"point.topleft.down.to.point.bottomright.curvepath") { [weak self] in self?.inspect() }
     private let count = UI.text("",12,.regular,.secondaryLabelColor)
@@ -82,8 +91,7 @@ import UserNotifications
         box.autohidesScrollers = true
         box.drawsBackground = false
         box.hasVerticalScroller = true; box.hasHorizontalScroller = true
-        let columns: [(String, CGFloat)] = [("来源",110),("目标",144),("命中规则",96),("出口",75),("类型",48),("下载",70),("上传",70),("状态",52)]
-        for (title, width) in columns {
+        for (title, width) in Self.columns {
             let c = NSTableColumn(identifier:.init(title))
             c.headerCell = FlowColumnHeader(textCell:title)
             c.title = title; c.width = width; c.minWidth = max(50,width - 24)
@@ -148,8 +156,9 @@ import UserNotifications
         let trace = TraceViewModel(f)
         let values: [String] = [f.source,f.domain.isEmpty ? f.destination : f.domain,trace.rule,trace.final,f.network.uppercased(),
                       formatBytes(f.downloadBytes),formatBytes(f.uploadBytes),f.active ? "活动" : "结束"]
-        let index = tableView.column(withIdentifier:tc.identifier)
-        guard values.indices.contains(index) else { return nil }
+        // The user can reorder columns. Their visual index is not a data key.
+        guard let index = Self.columns.firstIndex(where: { $0.0 == tc.identifier.rawValue }),
+              values.indices.contains(index) else { return nil }
         let cell = (tableView.makeView(withIdentifier:tc.identifier,owner:nil) as? FlowCell) ?? FlowCell()
         cell.identifier = tc.identifier
         cell.value.stringValue = values[index]

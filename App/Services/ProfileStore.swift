@@ -7,6 +7,7 @@ struct Workspace: Codable, Equatable {
     var autoUpdate = false
     var updated: Date?
     var previousProfile: String?
+    var removeSubscriptionInbounds: Bool?
 }
 
 protocol WorkspaceStore {

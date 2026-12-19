@@ -73,7 +73,7 @@ import UserNotifications
     @objc private func filter() {
         let source = scope.selectedSegment == 1 ? model.localTraffic : model.status.traffic
         let q = search.stringValue.trimmed
-        flows = source.connections.filter { f in
+        flows = (scope.selectedSegment == 0 && !model.running ? [] : source.connections).filter { f in
             q.isEmpty || [f.source,f.domain,f.destination,f.outbound].contains { $0.localizedCaseInsensitiveContains(q) }
         }
         count.stringValue = "\(flows.count) 条"

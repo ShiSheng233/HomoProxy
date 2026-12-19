@@ -101,7 +101,7 @@ import AppKit
         }
         graph.update(t, live: live)
         empty.isHidden = live && (t.downloadBytes > 0 || t.uploadBytes > 0)
-        let statuses = ["已接管 \(model.devices.filter { model.settings.devices[$0.mac]?.managed == true }.count) / \(model.devices.count)",
+        let statuses = ["已选择 \(model.devices.filter { model.settings.devices[$0.mac]?.managed == true }.count) / \(model.devices.count)",
                         model.dhcpName,!cfg.ipv6 ? "已关闭" : s.ipv6Ready && model.running ? "已就绪" : "未就绪",model.tunnel.title]
         for (i,value) in statuses.enumerated() { serviceStates[i].stringValue = value }
         local.title = model.tunnel.connected ? "停止" : "启动"

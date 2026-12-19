@@ -33,7 +33,7 @@ import AppKit
         guard initialized else { return }
         let current = data.map { d in
             [d.mac,d.hostname,d.ipv4,d.routeSummary(model.settings.devices[d.mac] ?? Policy()),String(d.seen6),String(d.advertised)].joined()
-        }.joined() + String(model.status.revision)
+        }.joined() + String(model.status.revision) + String(model.running)
         guard force || key != current else { return }
         key = current
         update()
@@ -53,9 +53,9 @@ import AppKit
             title.toolTip = vendor
             let address = UI.text(device.ipv4.isEmpty ? policy.fixed.visible : device.ipv4,12,.regular,.secondaryLabelColor,mono:true)
             address.toolTip = device.mac.uppercased()
-            let destination = UI.text(device.routeSummary(policy),12,.medium,policy.managed ? .controlAccentColor : .secondaryLabelColor)
+            let destination = UI.text(model.running ? device.routeSummary(policy) : "未确认",12,.medium,policy.managed ? .controlAccentColor : .secondaryLabelColor)
             let sign = UI.symbol(policy.icon,size:21,tint:policy.managed ? .controlAccentColor : .secondaryLabelColor).fixedWidth(30)
-            let action = ActionButton("编辑") { [weak self] in self?.edit(device) }
+            let action = ActionButton("编辑") { [weak self] in self?.edit(self?.model.devices.first { $0.mac == device.mac } ?? DeviceRecord(mac: device.mac)) }
             let toggle = ActionButton(policy.managed ? "取消接管" : "接管") { [weak self] in
                 var edited = policy; edited.managed.toggle()
                 self?.change(device.mac,edited)
@@ -75,7 +75,12 @@ import AppKit
         do {
             if !next.settings.port.isEmpty { _ = try next.settings.validated() }
             let needsRefresh = old.managed != policy.managed || old.fixed != policy.fixed
-            save(next,success:needsRefresh ? "设置已保存，请在这台设备上重新连接网络。" : nil)
+            let model = model
+            let value = next
+            model.run {
+                _ = try await model.save(value)
+                if needsRefresh { UI.message(model.reconnectNotice) }
+            }
         } catch { UI.message(error.localizedDescription,warning:true) }
     }
     private func edit(_ device: DeviceRecord?) {

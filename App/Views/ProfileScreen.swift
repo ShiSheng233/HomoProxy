@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
     private let notice = UI.text("",12,.medium,.secondaryLabelColor)
     private var loaded: Workspace?
     private var editing = false
-    private var staged = false
+    private var previewedURL: String?
+    private var stripInbounds = false
     private lazy var saveButton = ActionButton("应用配置",primary:true) { [weak self] in self?.apply() }
     private lazy var refreshButton = ActionButton("获取订阅",symbol:"arrow.clockwise") { [weak self] in self?.download() }
     private lazy var undoButton = ActionButton("恢复上次配置") { [weak self] in self?.restore() }
@@ -45,23 +46,21 @@ import UniformTypeIdentifiers
         let item = model.workspace
         loaded = item; editor.string = item.profile; url.stringValue = item.subscription
         automatic.state = item.autoUpdate ? .on : .off
-        editing = false; staged = false
+        editing = false; previewedURL = nil; stripInbounds = item.removeSubscriptionInbounds == true
         undoButton.isEnabled = item.previousProfile != nil
         notice.stringValue = item.updated.map { "已更新 " + $0.formatted(date:.abbreviated,time:.shortened) } ?? ""
     }
     func textDidChange(_ notification: Notification) { editing = true }
     private func stage(_ text: String, remote: Bool) throws {
         let imported = try ProxyProfile(text)
-        var value = imported.json
-        if var document = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String:Any],
-           let inputs = document["inbounds"] as? [[String:Any]], !inputs.isEmpty {
-            guard UI.answer("移除导入的网络入口？",message:"家庭网关和本机代理使用自己的网络入口。原文件保持不变。",accept:"移除并预览") else { return }
-            document.removeValue(forKey:"inbounds")
-            value = String(decoding: try JSONSerialization.data(withJSONObject:document,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]),as: UTF8.self)
+        let cleaned = try imported.prepared(removingInbounds: true)
+        if cleaned.removed {
+            guard UI.answer("忽略导入的网络入口？",message:"家庭网关和本机代理使用自己的入口。该订阅后续更新时沿用此设置。",accept:"忽略并预览") else { return }
         }
-        editor.string = value
+        stripInbounds = remote && cleaned.removed
+        editor.string = cleaned.text
         if !remote { url.stringValue = ""; automatic.state = .off }
-        editing = true; staged = true
+        editing = true; previewedURL = remote ? url.stringValue.trimmed : nil
         notice.stringValue = "待应用"
     }
     private func importFile() {
@@ -91,11 +90,11 @@ import UniformTypeIdentifiers
     private func apply() {
         let source = editor.string, subscription = url.stringValue.trimmed
         let auto = automatic.state == .on
-        if !staged && subscription != model.workspace.subscription && !subscription.isEmpty {
+        if !subscription.isEmpty && (previewedURL ?? model.workspace.subscription) != subscription {
             UI.message("请先获取并预览订阅。"); return
         }
         model.run {
-            try await self.model.updateProfile(source,subscription:subscription,automatic:auto)
+            try await self.model.updateProfile(source,subscription:subscription,automatic:auto,removeInbounds:self.stripInbounds)
             self.loadCurrent()
             if self.model.needsApply { self.notice.stringValue = "已保存在本机" }
         }
@@ -170,7 +169,8 @@ import UniformTypeIdentifiers
     private func edit(_ index: Int?) {
         let original = index.map { model.settings.rules[$0] } ?? RoutingRule()
         let type = NSPopUpButton(), scope = NSPopUpButton(), node = NSPopUpButton()
-        let scopes = ["","local"] + model.devices.map(\.mac)
+        var scopes = ["","local"] + model.devices.map(\.mac)
+        if !scopes.contains(original.mac) { scopes.append(original.mac) }
         for item in scopes {
             let choice = NSMenuItem(title:targetName(item),action:nil,keyEquivalent:"")
             choice.toolTip = item; scope.menu?.addItem(choice)

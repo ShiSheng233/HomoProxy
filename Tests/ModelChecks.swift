@@ -28,6 +28,15 @@ import Foundation
         var copy = base
         copy.dns = copy.vm
         expect((try? copy.validated()) == nil, "unmanaged DNS cannot depend on VM")
+        for ip in ["127.0.0.1","169.254.1.1","192.168.1.0","192.168.1.255","0.0.0.0"] {
+            copy = base
+            copy.dns = ip
+            expect((try? copy.validated()) == nil, "invalid DNS \(ip)")
+        }
+        let withInbound = try ProxyProfile(#"{"outbounds":[{"type":"direct","tag":"direct"}],"inbounds":[{"type":"tun"}]}"#)
+        expect((try? withInbound.prepared(removingInbounds:false)) == nil, "inbound consent")
+        let clean = try withInbound.prepared(removingInbounds:true)
+        expect(clean.removed && !clean.text.contains("inbounds"), "inbound removal")
         let mac = "00:aa:bb:cd:df:00"
         copy = base
         copy.devices[mac] = Policy(fixed:base.router)

@@ -34,7 +34,7 @@ struct GatewaySettings: Codable, Equatable {
         let broadcast = network | ~mask
         func member(_ text: String) throws -> UInt32 {
             let ip = try IPv4(text).value
-            guard ip > network, ip < broadcast else {
+            guard IPv4.usable(ip), ip > network, ip < broadcast else {
                 throw Validation.message("\(text) 不能用作所选家庭网段内的设备地址。")
             }
             return ip
@@ -42,7 +42,7 @@ struct GatewaySettings: Codable, Equatable {
         let reserved = try [member(host), member(router), member(vm)]
         guard Set(reserved).count == 3 else { throw Validation.message("Mac、主路由器和 VM 网关应使用三个不同地址。") }
         let resolver = try IPv4(dns).value
-        guard resolver != value, resolver != reserved[2], resolver != 0, resolver < 0xe0000000 else {
+        guard resolver != value, resolver != reserved[2], IPv4.usable(resolver), resolver != network, resolver != broadcast else {
             throw Validation.message("未接管设备的 DNS 不能依赖 Mac 或 VM 网关。")
         }
         let start = try member(first), end = try member(last)
@@ -89,6 +89,9 @@ struct IPv4: Hashable {
         }
         guard octets.count == 4, fields.count == 4 else { throw Validation.message("请检查 IPv4 地址「\(text)」。") }
         value = octets.reduce(0) { ($0 << 8) | UInt32($1) }
+    }
+    static func usable(_ ip: UInt32) -> Bool {
+        ip >> 24 != 0 && ip >> 24 != 127 && ip >> 16 != 0xa9fe && ip < 0xe0000000
     }
     static func string(_ v: UInt32) -> String {
         [24, 16, 8, 0].map { String((v >> $0) & 255) }.joined(separator: ".")
@@ -157,6 +160,14 @@ struct ProxyProfile {
         }
         guard Set(tags).count == tags.count else { throw Validation.message("节点名称重复。") }
         json = source
+    }
+    func prepared(removingInbounds consent: Bool) throws -> (text: String, removed: Bool) {
+        guard var doc = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let items = doc["inbounds"] as? [Any], !items.isEmpty else { return (json, false) }
+        guard consent else { throw Validation.message("新订阅包含网络入口，请先预览并确认。") }
+        doc.removeValue(forKey: "inbounds")
+        let clean = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return (String(decoding: clean, as: UTF8.self), true)
     }
     func validateReferences(_ settings: GatewaySettings) throws {
         let used = settings.devices.values.map(\.outbound) + settings.rules.map(\.outbound) +

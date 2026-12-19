@@ -265,6 +265,7 @@ enum ViewModelChecks {
         let model = h.model
         var warnings: [String] = []
         model.notify = { warnings.append($0) }
+        try expect(model.dhcpName == "状态未知" && model.reconnectNotice.contains("等 DHCP"), "未连接时不应提示重连")
         try expect(model.menu.icon == "network.slash" && !model.menu.dhcpAllowed, "未连接时允许开启 DHCP")
         try expect(model.tags == ["direct", "studio", "family"], "出口顺序变更")
         var state = HP_Status.with { $0.revision = 3 }
@@ -287,6 +288,7 @@ enum ViewModelChecks {
             }
         ]
         model.receive(state)
+        try expect(!model.reconnectNotice.contains("等 DHCP"), "地址分配已就绪")
         try expect(model.running && model.serviceName == "运行中" && model.dhcpName == "分配中", "同版本实时更新未显示")
         try expect(model.menu.gatewayTitle == "停止家庭服务" && model.menu.summary == "网关运行中", "窗口与菜单状态不一致")
         let devices = model.devices

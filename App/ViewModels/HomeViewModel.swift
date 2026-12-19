@@ -60,7 +60,14 @@ enum Page: String, CaseIterable {
         if !status.running { return status.fault.isEmpty ? "已停止" : "启动失败" }
         return status.ready ? "运行中" : "等待就绪"
     }
+    var reconnectNotice: String {
+        if !connected || !status.running || !status.ready || !status.dhcpReady {
+            return "已保存，请等 DHCP 恢复后再让设备重新连接。"
+        }
+        return "设置已保存，请在这台设备上重新连接网络。"
+    }
     var dhcpName: String {
+        guard connected else { return "状态未知" }
         guard running else { return "未运行" }
         if !status.dhcpEnabled { return "已暂停" }
         return status.dhcpReady ? "分配中" : "等待就绪"
@@ -107,7 +114,7 @@ enum Page: String, CaseIterable {
                     if let current = try? await self.tunnel.snapshot() { self.localTraffic = current }
                 } else { self.localTraffic = HP_Traffic() }
                 self.render?()
-                if !self.busy && self.workspace.autoUpdate && !self.workspace.subscription.isEmpty &&
+                if self.connected && !self.settings.port.isEmpty && !self.busy && self.workspace.autoUpdate && !self.workspace.subscription.isEmpty &&
                     Date().timeIntervalSince(max(self.workspace.updated ?? .distantPast, self.lastRefresh)) >= 3600 {
                     self.run { try await self.refreshSubscription() }
                 }
@@ -154,6 +161,7 @@ enum Page: String, CaseIterable {
 
     @discardableResult
     func save(_ next: Workspace) async throws -> Bool {
+        if !next.settings.port.isEmpty { _ = try next.settings.validated() }
         let profile = try ProxyProfile(next.profile)
         try profile.validateReferences(next.settings)
         if !next.subscription.isEmpty { _ = try Subscription.address(next.subscription) }
@@ -183,18 +191,23 @@ enum Page: String, CaseIterable {
         forceRefresh?()
         return canSend
     }
-    func updateProfile(_ source: String, subscription: String, automatic: Bool) async throws {
+    func updateProfile(_ source: String, subscription: String, automatic: Bool, removeInbounds: Bool = false) async throws {
         var next = workspace
         if source != next.profile { next.previousProfile = next.profile }
         next.profile = source; next.subscription = subscription
+        next.removeSubscriptionInbounds = removeInbounds && !subscription.isEmpty ? true : nil
         next.updated = Date(); next.autoUpdate = automatic && !subscription.isEmpty
         try await save(next)
     }
     func refreshSubscription() async throws {
         lastRefresh = Date()
         let url = workspace.subscription
-        let profile = try await Subscription.fetch(url)
-        try await updateProfile(profile, subscription: url, automatic: workspace.autoUpdate)
+        guard connected && !settings.port.isEmpty else { throw Validation.message("等待后台服务连接后再更新。") }
+        let source = try await Subscription.fetch(url)
+        guard connected && url == workspace.subscription else { throw CancellationError() }
+        let approved = workspace.removeSubscriptionInbounds == true
+        let ready = try ProxyProfile(source).prepared(removingInbounds: approved)
+        try await updateProfile(ready.text, subscription: url, automatic: workspace.autoUpdate, removeInbounds: approved)
     }
     func command(_ op: HP_Action.Operation, confirmed: Bool = false) async throws {
         if !connected { try await connect() }

@@ -29,6 +29,10 @@ enum WireChecks {
                 status.traffic.dnsFailures == 8 && reply.ok && reply.traffic == status.traffic else {
             throw Validation.message("Swift 与 Go 的状态字段不一致。")
         }
-        print("Swift 和 Go 双向 Protobuf 检查通过。")
+        let trace = TraceViewModel(reply.traffic.connections[0])
+        guard trace.rule == "例外规则 #1", trace.scope == "本机", trace.condition?.contains("home.invalid") == true,
+              trace.steps.map(\.reason) == ["手动选择", "自动选择"], trace.steps.map(\.selected) == ["影音","direct"],
+              trace.final == "直连" else { throw Validation.message("连接的规则来源或策略组路径丢失。") }
+        print("Swift 和 Go 双向 Protobuf 与分流路径检查通过。")
     }
 }

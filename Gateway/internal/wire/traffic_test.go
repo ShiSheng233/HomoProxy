@@ -56,10 +56,16 @@ func TestSwiftControlContract(t *testing.T) {
 		len(conf.GetRules()) != 1 || conf.GetRules()[0].Mac != "local" || cmd.Action != "snapshot" {
 		t.Fatal("request mismatch")
 	}
-	if _, err := profile.Build(conf, change.SingBox, profile.Input{Local: true}); err != nil {
-		t.Fatal(err)
+	_, book, err := profile.BuildTraced(conf, change.SingBox, profile.Input{Local: true})
+	if err != nil || len(book.GetRules()) != 3 || book.Rules[2].GetMac() != "local" {
+		t.Fatalf("unexpected source map %v", err)
 	}
 	traffic := wireFixture()
+	traffic.Connections[0].Trace = &api.RouteTrace{Rule: book.Rules[2], Index: 3, FinalType: "direct", Hops: []*api.RouteHop{
+		{Tag: "家庭", Type: "selector", Reason: "manual", Selected: "影音"},
+		{Tag: "影音", Type: "urltest", Reason: "urltest", Selected: "direct"},
+	}}
+	traffic.Connections[0].Outbound = "direct"
 	put("status.pb", &pb.Status{Ready: true, Running: true, Revision: 502, Config: conf, DhcpReady: true, DroppedPackets: 41,
 		Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
 	put("reply.pb", &api.TunnelReply{Ok: true, Traffic: traffic})

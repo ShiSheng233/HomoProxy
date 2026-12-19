@@ -8,7 +8,7 @@ import UserNotifications
         let events = model.status.events
         let current = model.status
         let t = current.traffic
-        let values = [
+        let values: [String] = [
             model.serviceName, model.dhcpName,
             !model.running ? "未确认" : !current.ipv6Ready ? "未就绪" : current.routerSeen ? "已发现路由器" : "等待路由器",
             !model.running || !t.running ? "未确认" : "失败 \(t.dnsFailures) 次",
@@ -51,8 +51,8 @@ import UserNotifications
             rows.append(UI.row([icon,UI.text(e.category,12,.medium).fixedWidth(70),text,UI.spacer(),time]))
         }
         if rows.isEmpty { rows.append(UI.text("暂无记录",13,.regular,.secondaryLabelColor)) }
-        let names = ["VM 网关","DHCP","IPv6","DNS（近一分钟）","代理连接（近一分钟）","本机代理"]
-        let signs = ["network","number","globe","magnifyingglass","arrow.left.arrow.right","macmini"]
+        let names: [String] = ["VM 网关","DHCP","IPv6","DNS（近一分钟）","代理连接（近一分钟）","本机代理"]
+        let signs: [String] = ["network","number","globe","magnifyingglass","arrow.left.arrow.right","macmini"]
         var checks: [NSView] = names.indices.map { i in UI.link(signs[i], names[i], values[i]) }
         if !current.fault.isEmpty && model.connected { checks.append(UI.text(current.fault,13,.medium,.systemOrange)) }
         display([UI.card(checks),link,UI.card(rows)])
@@ -64,6 +64,7 @@ import UserNotifications
     private let scope = NSSegmentedControl(labels:["网关","本机"], trackingMode:.selectOne,target:nil,action:nil)
     private let table = NSTableView()
     private var flows = [HP_Flow]()
+    private lazy var details = ActionButton("连接路径",symbol:"point.topleft.down.to.point.bottomright.curvepath") { [weak self] in self?.inspect() }
     private let count = UI.text("",12,.regular,.secondaryLabelColor)
     override func loadView() {
         super.loadView()
@@ -72,7 +73,8 @@ import UserNotifications
         scope.target = self; scope.action = #selector(filter); scope.selectedSegment = 0
         let box = NSScrollView()
         box.hasVerticalScroller = true; box.hasHorizontalScroller = true
-        for (title,width) in [("来源",128.0),("目标",206),("类型",60),("出口",110),("下载",88),("上传",88),("状态",68)] {
+        let columns: [(String, CGFloat)] = [("来源",114.0),("目标",164),("命中规则",94),("出口",94),("类型",50),("下载",86),("上传",86),("状态",55)]
+        for (title, width) in columns {
             let c = NSTableColumn(identifier:.init(title))
             c.title = title; c.width = width; c.minWidth = 52
             table.addTableColumn(c)
@@ -81,29 +83,47 @@ import UserNotifications
         table.usesAlternatingRowBackgroundColors = true
         table.rowHeight = 25
         table.delegate = self; table.dataSource = self
+        table.target = self; table.doubleAction = #selector(inspect)
         box.documentView = table
-        display([UI.row([scope,search,count]),box.fixedHeight(432)])
+        display([UI.row([scope,search,count,details]),box.fixedHeight(432)])
         filter()
     }
     override func render(force: Bool) { filter() }
     func controlTextDidChange(_ obj: Notification) { filter() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        details.isEnabled = flows.indices.contains(table.selectedRow)
+    }
+    @objc private func inspect() {
+        let row = table.selectedRow
+        guard flows.indices.contains(row) else { return }
+        presentAsSheet(TracePanel(flows[row]))
+    }
     @objc private func filter() {
+        let selection = flows.indices.contains(table.selectedRow) ? flows[table.selectedRow] : nil
         let source = scope.selectedSegment == 1 ? model.localTraffic : model.status.traffic
         let q = search.stringValue.trimmed
         flows = (scope.selectedSegment == 0 && !model.running ? [] : source.connections).filter { f in
-            q.isEmpty || [f.source,f.domain,f.destination,f.outbound].contains { $0.localizedCaseInsensitiveContains(q) }
+            q.isEmpty || TraceViewModel(f).searchKeys.contains { $0.localizedCaseInsensitiveContains(q) }
         }
         count.stringValue = "\(flows.count) 条"
         table.reloadData()
+        if let selection, let index = flows.firstIndex(where: {
+            $0.id == selection.id && $0.startedAt == selection.startedAt && $0.source == selection.source &&
+            $0.destination == selection.destination && $0.trace == selection.trace
+        }) {
+            table.selectRowIndexes(IndexSet(integer:index), byExtendingSelection:false)
+        } else { table.deselectAll(nil) }
+        details.isEnabled = flows.indices.contains(table.selectedRow)
     }
     func numberOfRows(in tableView: NSTableView) -> Int { flows.count }
     func tableView(_ tableView: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? {
         guard flows.indices.contains(row), let tc else { return nil }
         let f = flows[row]
-        let values = [f.source,f.domain.isEmpty ? f.destination : f.domain,f.network.uppercased(),f.outbound,
+        let trace = TraceViewModel(f)
+        let values: [String] = [f.source,f.domain.isEmpty ? f.destination : f.domain,trace.rule,trace.final,f.network.uppercased(),
                       formatBytes(f.downloadBytes),formatBytes(f.uploadBytes),f.active ? "活动" : "结束"]
         let v = UI.text(values[tableView.column(withIdentifier:tc.identifier)],12)
-        v.toolTip = f.destination + "\n" + formatTime(f.startedAt)
+        v.toolTip = trace.summary
         return v
     }
 }

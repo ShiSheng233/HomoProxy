@@ -96,6 +96,21 @@ extension HomeViewModel {
                     $0.domain = ["video.example","photos.example","music.example"][i%3]
                     $0.destination = "203.0.113.\(i+1):443"; $0.network = i%3 == 0 ? "udp" : "tcp"
                     $0.outbound = i%2 == 0 ? "东京" : "直连"
+                    if i%2 == 0 {
+                        $0.trace.rule.kind = i == 0 ? "exception" : "device"
+                        $0.trace.rule.mac = tv
+                        if i == 0 {
+                            $0.trace.rule.number = 1; $0.trace.rule.match = "domain_suffix"
+                            $0.trace.rule.value = "video.example"
+                        }
+                        $0.trace.hops = [HP_RouteHop.with {
+                            $0.tag = "影音"; $0.selected = "东京"; $0.reason = "manual"; $0.type = "selector"
+                        }]
+                        $0.trace.finalType = "socks"
+                    } else {
+                        $0.trace.rule.kind = "default"
+                        $0.trace.finalType = "direct"
+                    }
                     $0.active = i < 4; $0.startedAt = now - Int64(i*3)
                     $0.downloadBytes = Int64(5721412/(i+1)); $0.uploadBytes = Int64(121459/(i+1))
                 }

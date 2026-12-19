@@ -490,6 +490,38 @@ enum ViewModelChecks {
     }
     #endif
 
+    private static func historicalDecisions() throws {
+        var flow = HP_Flow()
+        flow.outbound = "节点 B"
+        flow.domain = "media.invalid"
+        try expect(TraceViewModel(flow).rule == "未记录", "旧快照缺少来源时不应猜测")
+        flow.trace.rule.kind = "default"
+        try expect(TraceViewModel(flow).rule == "默认出口", "默认出口分类")
+        flow.trace.rule.kind = "profile"
+        flow.trace.rule.number = 23
+        flow.trace.index = 40
+        flow.trace.rule.match = "domain_suffix"
+        flow.trace.rule.value = "media.invalid"
+        flow.trace.hops = [
+            HP_RouteHop.with { $0.tag = "家庭"; $0.selected = "影音"; $0.reason = "default" },
+            HP_RouteHop.with { $0.tag = "影音"; $0.selected = "节点 B"; $0.reason = "manual" }
+        ]
+        let decision = TraceViewModel(flow)
+        try expect(decision.location == "route.rules[22]" && decision.rule == "配置规则 #23", "未显示原生规则序号")
+        try expect(decision.steps.map(\.reason) == ["默认选择","手动选择"],"嵌套策略组顺序错误")
+        flow.trace.hops[1].selected = "节点 A"
+        flow.trace.hops[1].reason = "urltest"
+        flow.outbound = "节点 A"
+        try expect(decision.summary.contains("节点 B") && !decision.summary.contains("节点 A"), "历史选择随策略更新而变化")
+        try expect(TraceViewModel(flow).steps[1].reason == "自动选择", "自动策略组显示错误")
+        flow.trace.rule.kind = "device"; flow.trace.rule.mac = television
+        try expect(TraceViewModel(flow).scope == television.uppercased(), "缺少来源设备")
+        flow.trace.rule.kind = "exception"; flow.trace.rule.mac = ""; flow.trace.rule.number = 1
+        try expect(TraceViewModel(flow).scope == "全局" && TraceViewModel(flow).rule == "例外规则 #1", "全局例外规则显示错误")
+        flow.trace.rule.match = "logical"; flow.trace.rule.value = ""
+        try expect(TraceViewModel(flow).condition == "逻辑规则", "逻辑条件应明确标记")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
@@ -499,6 +531,7 @@ enum ViewModelChecks {
         #if DEBUG
         try await previewFixtures()
         #endif
+        try historicalDecisions()
         try transportMapping()
         try profileStorage()
         try subscriptionRules()

@@ -1,0 +1,82 @@
+syntax = "proto3";
+package home.v1;
+option go_package = "dev.shisheng.homoproxy/gateway/api/control";
+option swift_prefix = "HP_";
+import "home.proto";
+
+// Private, authenticated Unix-domain socket only. No TCP listener.
+service Gateway {
+  rpc Inspect(Empty) returns (Status);
+  rpc Watch(Empty) returns (stream Status);
+  rpc Apply(Change) returns (Status);
+  rpc SetState(Action) returns (Status);
+  rpc LocalProfile(Empty) returns (LocalSettings);
+}
+message Empty {}
+message Change {
+  int64 revision = 1;
+  Settings config = 2;
+  string sing_box = 3; // Original upstream profile, never logged.
+}
+message Action {
+  enum Operation { UNSPECIFIED = 0; START = 1; STOP = 2; ENABLE_DHCP = 3; PAUSE_DHCP = 4; }
+  int64 revision = 1;
+  Operation operation = 2;
+  bool confirmed = 3; // user has turned off original DHCP and preserved old leases
+}
+message LocalSettings { string config = 1; string lan = 2; int64 revision = 3; }
+message Settings {
+  string port = 1;
+  string host = 2;
+  int32 prefix = 3;
+  string router = 4;
+  string vm = 5;
+  string dns = 6;
+  string first = 7;
+  string last = 8;
+  repeated string excluded = 9;
+  int32 lease_hours = 10;
+  bool ipv6 = 11;
+  map<string, Policy> devices = 12;
+  repeated Rule rules = 13;
+  map<string, string> selections = 14;
+}
+message Policy {
+  string alias = 1;
+  string icon = 2;
+  string fixed = 3;
+  bool managed = 4;
+  string outbound = 5;
+}
+message Rule { string mac = 1; string kind = 2; string value = 3; string outbound = 4; }
+message Status {
+  int64 revision = 1;
+  bool running = 2;
+  bool ready = 3;
+  bool dhcp_enabled = 4;
+  bool dhcp_ready = 5;
+  bool ipv6_ready = 6;
+  string vm_mac = 7;
+  string fault = 8;
+  repeated Device devices = 9;
+  repeated Event events = 10;
+  repeated Port ports = 11;
+  Traffic traffic = 12;
+  Settings config = 13;
+  string dns6 = 14;
+  bool relay_seen = 15;
+}
+message Device {
+  string mac = 1;
+  string hostname = 2;
+  string ipv4 = 3;
+  repeated string ipv6 = 4;
+  int64 last_seen = 5;
+  int64 expires = 6;
+  bool granted = 7;
+  bool seen4 = 8;
+  bool seen6 = 9;
+  bool advertised = 10;
+}
+message Event { int64 time = 1; string level = 2; string category = 3; string message = 4; }
+message Port { string name = 1; string display_name = 2; string kind = 3; repeated string ipv4 = 4; bool up = 5; }

@@ -16,10 +16,37 @@ settings:
     CLANG_ENABLE_MODULES: YES
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: NO
+packages:
+  swift-protobuf:
+    url: https://github.com/apple/swift-protobuf.git
+    exactVersion: 1.44.0
+  grpc-swift-2:
+    url: https://github.com/grpc/grpc-swift-2.git
+    exactVersion: 2.4.4
+  grpc-swift-protobuf:
+    url: https://github.com/grpc/grpc-swift-protobuf.git
+    exactVersion: 2.5.0
+  grpc-swift-nio-transport:
+    url: https://github.com/grpc/grpc-swift-nio-transport.git
+    exactVersion: 2.13.3
+  swift-log:
+    url: https://github.com/apple/swift-log.git
+    exactVersion: 1.18.0
 targets:
   HomoProxy:
     type: application
     platform: macOS
+    dependencies:
+      - package: swift-protobuf
+        product: SwiftProtobuf
+      - package: grpc-swift-2
+        product: GRPCCore
+      - package: grpc-swift-protobuf
+        product: GRPCProtobuf
+      - package: grpc-swift-nio-transport
+        product: GRPCNIOTransportHTTP2Posix
+      - package: swift-log
+        product: Logging
     sources:
       - App
       - Shared

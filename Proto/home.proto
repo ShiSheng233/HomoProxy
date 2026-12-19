@@ -1,0 +1,47 @@
+syntax = "proto3";
+package home.v1;
+option go_package = "dev.shisheng.homoproxy/gateway/api";
+option swift_prefix = "HP_";
+
+message Traffic {
+  bool running = 1;
+  int64 upload_bytes = 2;
+  int64 download_bytes = 3;
+  int64 tcp_connections = 4;
+  int64 udp_connections = 5;
+  repeated Source devices = 6;
+  repeated Flow connections = 7;
+  string current_node = 8;
+  repeated Group groups = 9;
+  string last_error = 10;
+}
+message Source {
+  string source = 1;
+  int64 upload_bytes = 2;
+  int64 download_bytes = 3;
+  int64 tcp_connections = 4;
+  int64 udp_connections = 5;
+}
+message Flow {
+  int64 id = 1;
+  string source = 2;
+  string destination = 3;
+  string domain = 4;
+  string network = 5;
+  string outbound = 6;
+  int64 started_at = 7;
+  bool active = 8;
+  int64 upload_bytes = 9;
+  int64 download_bytes = 10;
+}
+message Group {
+  string tag = 1;
+  string type = 2;
+  repeated string candidates = 3;
+  string selected = 4;
+  string selected_udp = 5;
+}
+
+// Apple provider messages are local OS messages, not HTTP connections.
+message TunnelCommand { string action = 1; string config = 2; string lan = 3; }
+message TunnelReply { bool ok = 1; string error = 2; Traffic traffic = 3; }

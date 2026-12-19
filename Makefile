@@ -18,5 +18,5 @@ build: generate
 .PHONY: test-model
 test-model:
 	mkdir -p "$(BUILD)" .cache
-	xcrun swiftc -module-cache-path "$(SWIFT_MODULECACHE_PATH)" Shared/*.swift Tests/ModelChecks.swift -o "$(BUILD)/ModelChecks"
+	xcrun swiftc -module-cache-path "$(SWIFT_MODULECACHE_PATH)" Shared/Settings.swift Shared/ServiceModels.swift Tests/ModelChecks.swift -o "$(BUILD)/ModelChecks"
 	"$(BUILD)/ModelChecks"

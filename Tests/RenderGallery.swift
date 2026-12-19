@@ -77,6 +77,47 @@ extension NSApplication {
         print("\(appearance.name.rawValue) 下 \(captured.count) 个页面的背景在停留和返回时完全一致。")
     }
 
+    /// Resize the same hidden window in both directions. The viewport must
+    /// take the entire height delta; neither the header nor row heights grow.
+    static func verifyListLayout(_ window: NSWindow, page: Page) throws {
+        func childScreen(_ vc: NSViewController?) -> Screen? {
+            if let screen = vc as? Screen { return screen }
+            for child in vc?.children ?? [] {
+                if let screen = childScreen(child) { return screen }
+            }
+            return nil
+        }
+        guard let screen = childScreen(window.contentViewController), screen.model.isPreview else {
+            throw Validation.message("找不到列表页面。")
+        }
+        let view = screen.view
+        guard let header = view.subviews.first, let body = view.subviews.last, header !== body else {
+            throw Validation.message("列表和筛选栏没有分开。")
+        }
+        let cards = ([body] + body.subviews).compactMap { $0 as? Surface }
+        guard cards.count == (page == .devices ? 2 : 1) else { throw Validation.message("列表卡片数量错误。") }
+        var fixedHeight: CGFloat?
+        var heights: [Int] = []
+        for size in [NSSize(width:860,height:555), NSSize(width:1320,height:900), NSSize(width:1056,height:602)] {
+            window.setContentSize(size)
+            settle(window)
+            let safe = view.safeAreaRect
+            let gaps = [body.frame.minX-safe.minX, safe.maxX-body.frame.maxX, body.frame.minY-safe.minY,
+                        safe.maxY-header.frame.maxY]
+            let extra = safe.height - body.frame.height
+            guard !window.isVisible, gaps.allSatisfy({ abs($0-24) <= 1 }),
+                  abs(header.frame.minY-body.frame.maxY-16) <= 1,
+                  abs((fixedHeight ?? extra) - extra) <= 1,
+                  cards.allSatisfy({ abs($0.frame.height-body.frame.height) <= 1 }) else {
+                throw Validation.message("\(page.rawValue)列表留白检查失败，窗口 \(size)，间距 \(gaps)，卡片 \(body.frame)。")
+            }
+            fixedHeight = extra
+            heights.append(Int(body.frame.height))
+        }
+        guard heights[1] > heights[0] + 300 else { throw Validation.message("放大窗口时表格未跟随拉伸。") }
+        print("\(page.rawValue)卡片高度 \(heights)，左右和底部间距均为 24 点。")
+    }
+
     /// Sample the real view hierarchy on a synthetic clock. Never order the
     /// window on screen, run the application delegate, or load the user's store.
     static func motion(in directory: URL) throws {
@@ -203,6 +244,9 @@ extension NSApplication {
                     settle(window)
                     precondition(!window.isVisible)
                     try export(content.superview ?? content,into:dir,name:name+suffix)
+                    if page == .connections || page == .devices {
+                        try verifyListLayout(window,page:page)
+                    }
                     if page == .connections {
                         let sheet = TracePanel(vm.status.traffic.connections[0])
                         let holder = NSWindow(contentViewController:sheet)

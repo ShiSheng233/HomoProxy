@@ -77,6 +77,16 @@ import AppKit
 
     override init(frame:NSRect) {
         super.init(frame:frame)
+        // Long addresses and vendor names belong in the scrolling document.
+        // Keep the label readable even when the inspector narrows.
+        for field in labels + [name, address, feedback, active] {
+            field.cell?.usesSingleLineMode = false
+            field.cell?.isScrollable = false
+            field.cell?.wraps = true
+            field.lineBreakMode = .byCharWrapping
+            field.maximumNumberOfLines = 0
+            field.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
         takeOver.target = self; takeOver.action = #selector(toggle)
         takeOver.setAccessibilityLabel("接管设备")
         outlet.target = self; outlet.action = #selector(choose)

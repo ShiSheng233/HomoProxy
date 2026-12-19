@@ -3,10 +3,10 @@ import AppKit
 @MainActor class Screen: NSViewController {
     let model: HomeViewModel
     let navigate: (Page) -> Void
-    let scroll = NSScrollView()
+    private(set) lazy var scroll = NSScrollView()
     var usesWindowCanvas = false
     var titleActions: [NSButton] = []
-    private let document = Flipped()
+    private lazy var document = Flipped()
     private var mainStack: NSStackView?
     final class Flipped: NSView { override var isFlipped: Bool { true } }
 
@@ -28,6 +28,32 @@ import AppKit
         }
         view = usesWindowCanvas ? NSView() : AmbientCanvas(page:tab)
         view.wantsLayer = true
+        render(force: true)
+    }
+
+    /// Lists own their scrollers. Keep search controls on screen and give the
+    /// whole remaining safe area to the list, including after a window resize.
+    func displayList(header: NSView, body: NSView) {
+        let safe = view.safeAreaLayoutGuide
+        header.translatesAutoresizingMaskIntoConstraints = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(header)
+        view.addSubview(body)
+        header.setContentHuggingPriority(.required, for: .vertical)
+        header.setContentCompressionResistancePriority(.required, for: .vertical)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo:safe.leadingAnchor, constant:24),
+            header.trailingAnchor.constraint(equalTo:safe.trailingAnchor, constant:-24),
+            header.topAnchor.constraint(equalTo:safe.topAnchor, constant:24),
+            header.heightAnchor.constraint(equalToConstant:ceil(header.fittingSize.height)),
+            body.topAnchor.constraint(equalTo:header.bottomAnchor, constant:16),
+            body.leadingAnchor.constraint(equalTo:header.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo:header.trailingAnchor),
+            body.bottomAnchor.constraint(equalTo:safe.bottomAnchor, constant:-24)
+        ])
+    }
+
+    private func installScrollView() {
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
@@ -42,9 +68,9 @@ import AppKit
             document.topAnchor.constraint(equalTo: clip.topAnchor),
             document.widthAnchor.constraint(equalTo: clip.widthAnchor)
         ])
-        render(force: true)
     }
     func display(_ views: [NSView]) {
+        if scroll.superview == nil { installScrollView() }
         mainStack?.removeFromSuperview()
         let stack = UI.column(views, spacing: 16)
         document.addPinned(stack, inset: 24)

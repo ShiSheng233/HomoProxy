@@ -78,6 +78,7 @@ import UserNotifications
         scope.target = self; scope.action = #selector(changeScope); scope.selectedSegment = 0
         let box = NSScrollView()
         box.scrollerStyle = .overlay
+        box.automaticallyAdjustsContentInsets = false
         box.autohidesScrollers = true
         box.drawsBackground = false
         box.hasVerticalScroller = true; box.hasHorizontalScroller = true
@@ -101,7 +102,7 @@ import UserNotifications
         box.layer?.cornerRadius = 8; box.layer?.cornerCurve = .continuous; box.layer?.masksToBounds = true
         box.documentView = table
         titleActions = [details]
-        display([UI.row([scope,search,UI.spacer(),count]),UI.card([box.fixedHeight(404)],padding:16)])
+        displayList(header:UI.row([scope,search,UI.spacer(),count]), body:Surface(content:box,padding:16))
         filter()
         if model.isPreview && !flows.isEmpty {
             table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false)

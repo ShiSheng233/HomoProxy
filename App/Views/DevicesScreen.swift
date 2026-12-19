@@ -8,6 +8,8 @@ import AppKit
     private let table = NSTableView()
     private let empty = UI.text("",13,.medium,.secondaryLabelColor)
     private let panel = DeviceInspector()
+    private let inspectorScroll = NSScrollView()
+    private var inspectedMAC: String?
     private var initialized = false
     private var selecting = false
     private var order = [String]()
@@ -52,13 +54,43 @@ import AppKit
         empty.translatesAutoresizingMaskIntoConstraints = false
         empty.centerXAnchor.constraint(equalTo:scroller.centerXAnchor).isActive = true
         empty.centerYAnchor.constraint(equalTo:scroller.centerYAnchor).isActive = true
-        scroller.heightAnchor.constraint(greaterThanOrEqualToConstant:470).isActive = true
-        let master = UI.card([scroller],padding:12)
-        let detail = UI.card([panel],padding:20)
-        let split = UI.row([master,detail],spacing:16)
-        master.widthAnchor.constraint(equalTo:split.widthAnchor,multiplier:0.424).isActive = true
-        detail.widthAnchor.constraint(equalTo:split.widthAnchor,multiplier:0.576,constant:-16).isActive = true
-        detail.heightAnchor.constraint(equalTo:master.heightAnchor).isActive = true
+        let master = Surface(content: scroller, padding: 12)
+        let detail = Surface(content: inspectorScroll, padding: 20)
+        inspectorScroll.scrollerStyle = .overlay
+        inspectorScroll.autohidesScrollers = true
+        inspectorScroll.hasVerticalScroller = true
+        inspectorScroll.drawsBackground = false
+        inspectorScroll.automaticallyAdjustsContentInsets = false
+        inspectorScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        inspectorScroll.setAccessibilityLabel("设备详情")
+        let document = Screen.Flipped()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addPinned(panel)
+        inspectorScroll.documentView = document
+        let clip = inspectorScroll.contentView
+        // The inspector's trailing spacer absorbs extra height. On a short
+        // window, native content heights take precedence over filling the clip.
+        let fill = document.heightAnchor.constraint(equalTo: clip.heightAnchor)
+        fill.priority = .init(1)
+        let split = NSView()
+        split.addSubview(master)
+        split.addSubview(detail)
+        master.translatesAutoresizingMaskIntoConstraints = false
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: clip.topAnchor),
+            document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            document.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: clip.heightAnchor), fill,
+            master.leadingAnchor.constraint(equalTo: split.leadingAnchor),
+            master.widthAnchor.constraint(equalTo: split.widthAnchor, multiplier: 0.424),
+            master.topAnchor.constraint(equalTo: split.topAnchor),
+            master.bottomAnchor.constraint(equalTo: split.bottomAnchor),
+            detail.leadingAnchor.constraint(equalTo: master.trailingAnchor, constant: 16),
+            detail.trailingAnchor.constraint(equalTo: split.trailingAnchor),
+            detail.topAnchor.constraint(equalTo: split.topAnchor),
+            detail.bottomAnchor.constraint(equalTo: split.bottomAnchor)
+        ])
         panel.onEdit = { [weak self] in self?.editSelected() }
         panel.onManaged = { [weak self] enabled in
             guard let self, let row = self.list.selected else { return }
@@ -70,7 +102,7 @@ import AppKit
             var policy = row.policy; policy.outbound = tag
             self.change(row.mac,policy)
         }
-        display([top,split])
+        displayList(header: top, body: split)
         initialized = true
         #if DEBUG
         if model.isPreview {
@@ -124,7 +156,15 @@ import AppKit
                 (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i])
             }
         }
-        panel.show(list.selected, model:model)
+        showSelection()
+    }
+    private func showSelection() {
+        let selected = list.selected
+        panel.show(selected, model: model)
+        guard inspectedMAC != selected?.mac else { return }
+        inspectedMAC = selected?.mac
+        inspectorScroll.contentView.scroll(to: .zero)
+        inspectorScroll.reflectScrolledClipView(inspectorScroll.contentView)
     }
     func numberOfRows(in tableView: NSTableView) -> Int { list.rows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row:Int) -> NSView? {
@@ -140,7 +180,7 @@ import AppKit
         let item = list.rows[table.selectedRow]
         guard item.mac != list.selectedMAC else { return }
         list.select(item.mac)
-        panel.show(list.selected,model:model)
+        showSelection()
         panel.revealContent(x:6)
     }
     @objc private func editSelected() { if let row = list.selected { edit(row.record) } }

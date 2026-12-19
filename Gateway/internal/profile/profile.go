@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"dev.shisheng.homoproxy/gateway/api"
 	"dev.shisheng.homoproxy/gateway/api/control"
 )
 
@@ -40,6 +41,23 @@ type compiler struct {
 }
 
 func Build(c *control.Settings, raw string, input Input) (string, error) {
+	return build(c, raw, input, nil)
+}
+
+// BuildTraced emits the same JSON as Build and one provenance entry for
+// each top-level route rule. Source ordinals are one-based in the user's
+// original list. DNS server rules and the final fallback are not route rules.
+func BuildTraced(c *control.Settings, raw string, input Input) (string, *api.RouteBook, error) {
+	book := new(api.RouteBook)
+	config, err := build(c, raw, input, book)
+	if err != nil {
+		return "", nil, err
+	}
+	book.Manual = maps.Clone(c.Selections)
+	return config, book, nil
+}
+
+func build(c *control.Settings, raw string, input Input, book *api.RouteBook) (string, error) {
 	if c == nil {
 		return "", errors.New("缺少家庭网络设置")
 	}
@@ -79,7 +97,7 @@ func Build(c *control.Settings, raw string, input Input) (string, error) {
 	if err = b.validateDependencies(route); err != nil {
 		return "", err
 	}
-	if err = b.routes(route); err != nil {
+	if err = b.routes(route, book); err != nil {
 		return "", err
 	}
 	// Only these sections enter the worker. In particular, never copy
@@ -310,7 +328,7 @@ func (b *compiler) ruleSets(route object) error {
 	return nil
 }
 
-func (b *compiler) routes(route object) error {
+func (b *compiler) routes(route object, book *api.RouteBook) error {
 	if target, ok := route["final"]; ok && b.outs[str(target)] == nil {
 		return errors.New("默认出口已经不存在")
 	}
@@ -320,15 +338,41 @@ func (b *compiler) routes(route object) error {
 	if err != nil {
 		return err
 	}
-	for i, r := range native {
-		if err = b.rewriteRule(r, false, false); err != nil {
-			return fmt.Errorf("原生分流规则 %d 无效，%w", i+1, err)
-		}
+	// Keep source metadata and the actual JSON rule in one insertion
+	// operation. Duplicate conditions and skipped devices cannot shift
+	// another rule's source number.
+	capacity := 2 + len(native) + len(b.c.Rules) + len(b.c.Devices)
+	rules := make([]object, 0, capacity)
+	if book != nil {
+		book.Rules = make([]*api.RuleSource, 0, capacity)
 	}
-	// A user rule never gets the chance to send the gateway's DNS service
-	// to an ordinary proxy node. Sniff before any domain-based policies.
-	rules := []object{{"port": 53, "action": "hijack-dns"}, {"action": "sniff"}}
-	var globals []object
+	emit := func(r object, kind string, number int, mac string) {
+		rules = append(rules, r)
+		if book == nil {
+			return
+		}
+		source := &api.RuleSource{Kind: kind, Number: int32(number), Mac: mac}
+		switch kind {
+		case "builtin":
+			source.Match = str(r["action"])
+		case "exception":
+			exception := b.c.Rules[number-1]
+			source.Match = exception.Kind
+			source.Value = exceptionValue(exception.Value)
+		case "profile":
+			source.Match, source.Value = describeRule(r)
+		}
+		book.Rules = append(book.Rules, source)
+	}
+	// Do not send the gateway's DNS service to an ordinary proxy node.
+	// Sniff before any domain-based policies.
+	emit(object{"port": 53, "action": "hijack-dns"}, "builtin", 0, "")
+	emit(object{"action": "sniff"}, "builtin", 0, "")
+	type pending struct {
+		number int
+		rule   object
+	}
+	var globals []pending
 	for i, rule := range b.c.Rules {
 		val, err := b.exception(rule)
 		if err != nil {
@@ -338,9 +382,9 @@ func (b *compiler) routes(route object) error {
 			continue
 		}
 		if rule.Mac == "" {
-			globals = append(globals, val)
+			globals = append(globals, pending{i + 1, val})
 		} else {
-			rules = append(rules, val)
+			emit(val, "exception", i+1, rule.Mac)
 		}
 	}
 	// Stable iteration avoids restarting the core on an unchanged policy.
@@ -356,10 +400,20 @@ func (b *compiler) routes(route object) error {
 			return errors.New("设备设置引用的出口已不存在")
 		}
 		if !b.input.Local && d.Managed && len(b.addresses[mac]) != 0 {
-			rules = append(rules, object{"source_ip_cidr": b.addresses[mac], "action": "route", "outbound": d.Outbound})
+			emit(object{"source_ip_cidr": b.addresses[mac], "action": "route", "outbound": d.Outbound}, "device", 0, mac)
 		}
 	}
-	rules = append(rules, globals...)
-	route["rules"] = append(rules, native...)
+	for _, item := range globals {
+		emit(item.rule, "exception", item.number, "")
+	}
+	for i, r := range native {
+		// Capture the original predicate before rewriteRule expands a MAC
+		// into ephemeral addresses or builds a logical conjunction in place.
+		emit(r, "profile", i+1, "")
+		if err = b.rewriteRule(r, false, false); err != nil {
+			return fmt.Errorf("原生分流规则 %d 无效，%w", i+1, err)
+		}
+	}
+	route["rules"] = rules
 	return nil
 }

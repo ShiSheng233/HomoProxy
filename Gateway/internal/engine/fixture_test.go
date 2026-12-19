@@ -50,10 +50,6 @@ const fixtureConfig = `{
 
 // No TUN device, real NIC, listener, DNS resolver or remote node is used.
 // Only the two echo outbounds can be dialed by this instance of sing-box.
-type isolatedPlatform struct{ *platform }
-
-func (*isolatedPlatform) UsePlatformDefaultInterfaceMonitor() bool { return true }
-
 func isolatedHost() host {
 	return host{
 		context: func(p *platform) context.Context {
@@ -69,13 +65,13 @@ func isolatedHost() host {
 			resolvers := dns.NewTransportRegistry()
 			hosts.RegisterTransport(resolvers)
 			ctx := box.Context(context.Background(), in, out, endpoint.NewRegistry(), resolvers, boxService.NewRegistry(), certificate.NewRegistry())
-			return service.ContextWith[adapter.PlatformInterface](ctx, &isolatedPlatform{p})
+			return service.ContextWith[adapter.PlatformInterface](ctx, p)
 		},
 		lookup: func(name string) (*net.Interface, error) {
 			if name != "memory-lan" {
 				return nil, errors.New("no such in-memory interface")
 			}
-			return &net.Interface{Name: name, MTU: 1500, Index: 1, Flags: net.FlagUp | net.FlagBroadcast}, nil
+			return &net.Interface{Name: name, MTU: 1500, Index: 1, Flags: net.FlagUp | net.FlagRunning | net.FlagBroadcast}, nil
 		},
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/group"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 )
@@ -43,8 +43,9 @@ type Engine struct {
 // Keep the system dependencies of the embedded core explicit. In-memory
 // tests replace the protocol registry, interface monitor and egress lookup.
 type host struct {
-	context func(*platform) context.Context
-	lookup  func(string) (*net.Interface, error)
+	context  func(*platform) context.Context
+	lookup   func(string) (*net.Interface, error)
+	describe func(net.Interface) (control.Interface, error)
 }
 
 func systemHost() host {
@@ -53,7 +54,8 @@ func systemHost() host {
 			ctx := include.Context(context.Background())
 			return service.ContextWith[adapter.PlatformInterface](ctx, p)
 		},
-		lookup: net.InterfaceByName,
+		lookup:   physicalPort,
+		describe: control.InterfaceFromNet,
 	}
 }
 
@@ -116,6 +118,9 @@ func prepare(config string, owner *Engine) (*instance, error) {
 			cancel()
 			return nil, err
 		}
+		if h.describe != nil {
+			p.monitor = &portMonitor{name: opts.Route.DefaultInterface, host: h}
+		}
 	}
 	// With a platform interface sing-box's console writer defaults to
 	// io.Discard. A profile must not redirect it to a file or stderr.
@@ -166,29 +171,49 @@ func (h host) validateManaged(opts option.Options, local bool) error {
 			return errors.New("gateway address must be a host on the LAN subnet")
 		}
 	}
-	if !local && (opts.Route == nil || opts.Route.DefaultInterface == "" || opts.Route.AutoDetectInterface) {
-		return errors.New("gateway needs a fixed outbound network interface")
-	}
-	if opts.Route == nil || opts.Route.DefaultInterface == "" {
-		return nil
+	if opts.Route == nil || opts.Route.DefaultInterface == "" || opts.Route.AutoDetectInterface {
+		return errors.New("a fixed outbound network interface is required")
 	}
 	name := opts.Route.DefaultInterface
-	if strings.HasPrefix(name, "utun") {
-		return errors.New("outbound traffic cannot use a utun interface")
-	}
-	iface, err := h.lookup(name)
-	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-		return fmt.Errorf("outbound interface %q is unavailable", name)
+	if _, err := h.port(name); err != nil {
+		return err
 	}
 	for _, outbound := range opts.Outbounds {
-		if w, ok := outbound.Options.(option.DialerOptionsWrapper); ok {
-			d := w.TakeDialerOptions()
-			if (d.BindInterface != "" && d.BindInterface != name) || d.Inet4BindAddress != nil || d.Inet6BindAddress != nil {
-				return fmt.Errorf("outbound %q overrides the selected network interface", outbound.Tag)
-			}
+		if redirectsPort(outbound.Options, name) {
+			return errors.New("outbound overrides the selected network interface")
+		}
+	}
+	// Without an explicit DNS server, sing-box falls back to the host
+	// resolver, which the local packet tunnel may already have replaced.
+	if opts.DNS == nil || len(opts.DNS.Servers) == 0 {
+		return errors.New("an explicit DNS server is required for managed tunnels")
+	}
+	for _, dns := range opts.DNS.Servers {
+		if dns.Type == "local" || dns.Type == "dhcp" || dns.Type == "mdns" || redirectsPort(dns.Options, name) {
+			return errors.New("DNS overrides the selected network interface")
+		}
+	}
+	for i := range opts.HTTPClients {
+		if redirectsPort(&opts.HTTPClients[i], name) {
+			return errors.New("HTTP client overrides the selected network interface")
+		}
+	}
+	for _, rules := range opts.Route.RuleSet {
+		if client := rules.RemoteOptions.HTTPClient; client != nil && redirectsPort(client, name) {
+			return errors.New("rule-set client overrides the selected network interface")
 		}
 	}
 	return nil
+}
+
+func redirectsPort(value any, name string) bool {
+	typed, ok := value.(option.DialerOptionsWrapper)
+	if !ok {
+		return false
+	}
+	d := typed.TakeDialerOptions()
+	return d.BindInterface != "" && d.BindInterface != name || d.Inet4BindAddress != nil ||
+		d.Inet6BindAddress != nil || d.NetNs != "" || d.NetworkStrategy != nil || d.TCPMultiPath
 }
 
 func (s *instance) close() error {

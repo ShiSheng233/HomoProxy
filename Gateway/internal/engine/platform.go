@@ -8,20 +8,33 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
 )
 
 var _ adapter.PlatformInterface = (*platform)(nil)
 
-// platform supplies only the packet interface. Keep the core's own Darwin
-// dialers, network monitoring and resolver. Neither the privileged gateway
-// nor the system extension exposes shell, bridge or system proxy operations.
+// The packet source and egress monitor are externally managed. Keep the
+// core's Darwin dialers, which honor route.default_interface for TCP and UDP.
 type platform struct {
-	owner *Engine
-	lan   *memoryTun
+	owner   *Engine
+	lan     *memoryTun
+	monitor *portMonitor
 }
 
-func (p *platform) Initialize(adapter.NetworkManager) error  { return nil }
+func (p *platform) Initialize(manager adapter.NetworkManager) error {
+	if p.monitor == nil {
+		return nil
+	}
+	// sing-box registers its fixed-interface watcher on this finder.
+	// Populate it before NetworkManager.Start looks up the selected port.
+	finder, ok := manager.InterfaceFinder().(interface{ UpdateInterfaces([]control.Interface) })
+	if !ok || manager.AutoDetectInterface() || manager.DefaultOptions().BindInterface != p.monitor.name {
+		return errors.New("sing-box cannot bind to the configured physical interface")
+	}
+	p.monitor.publish = finder.UpdateInterfaces
+	return nil
+}
 func (p *platform) UsePlatformInterface() bool               { return true }
 func (p *platform) UnderNetworkExtension() bool              { return p.owner != nil && p.owner.local }
 func (p *platform) NetworkExtensionIncludeAllNetworks() bool { return false }
@@ -46,9 +59,14 @@ func (*platform) ProcessPlatformOptions(option.TunPlatformOptions) error { retur
 
 func (*platform) UsePlatformAutoDetectInterfaceControl() bool { return false }
 func (*platform) AutoDetectInterfaceControl(int) error        { return errors.ErrUnsupported }
-func (*platform) UsePlatformDefaultInterfaceMonitor() bool    { return false }
-func (*platform) CreateDefaultInterfaceMonitor(logger.Logger) tun.DefaultInterfaceMonitor {
-	return nil
+func (*platform) UsePlatformDefaultInterfaceMonitor() bool    { return true }
+func (p *platform) CreateDefaultInterfaceMonitor(logger.Logger) tun.DefaultInterfaceMonitor {
+	// Construction-only checks and fully isolated packet fixtures have no
+	// system monitor. Never fall through to sing-tun's active route probe.
+	if p.monitor == nil {
+		return nil
+	}
+	return p.monitor
 }
 func (*platform) UsePlatformNetworkInterfaces() bool { return false }
 func (*platform) NetworkInterfaces() ([]adapter.NetworkInterface, error) {

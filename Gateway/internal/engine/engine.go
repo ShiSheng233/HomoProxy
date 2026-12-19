@@ -57,10 +57,11 @@ func systemHost() host {
 }
 
 type instance struct {
-	core     *box.Box
-	platform *platform
-	config   string
-	cancel   context.CancelFunc
+	core        *box.Box
+	platform    *platform
+	config      string
+	cancel      context.CancelFunc
+	diagnostics failureWindow
 }
 
 // New creates an in-memory LAN gateway. writePacket can be called concurrently.
@@ -114,15 +115,26 @@ func prepare(config string, owner *Engine) (*instance, error) {
 			return nil, err
 		}
 	}
+	// With a platform interface sing-box's console writer defaults to
+	// io.Discard. A profile must not redirect it to a file or stderr.
+	if service.FromContext[adapter.PlatformInterface](ctx) == nil {
+		cancel()
+		return nil, errors.New("missing embedded platform interface")
+	}
+	opts.Log = &option.LogOptions{Level: "error"}
 	core, err := box.New(box.Options{Options: opts, Context: ctx})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("initialize sing-box: %w", err)
 	}
+	next := &instance{core: core, platform: p, cancel: cancel, config: config}
 	if owner != nil {
+		// Passing PlatformLogWriter into box.New also enables the on-disk
+		// cache. Attach after construction to keep diagnostics in memory.
+		core.LogFactory().AttachPlatformWriter(&next.diagnostics)
 		core.Router().AppendTracker(&owner.traffic)
 	}
-	return &instance{core: core, platform: p, cancel: cancel, config: config}, nil
+	return next, nil
 }
 
 // Both interfaces are externally managed. In particular, an imported profile

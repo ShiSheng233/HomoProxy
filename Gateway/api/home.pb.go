@@ -33,8 +33,11 @@ type Traffic struct {
 	CurrentNode    string                 `protobuf:"bytes,8,opt,name=current_node,json=currentNode,proto3" json:"current_node,omitempty"`
 	Groups         []*Group               `protobuf:"bytes,9,rep,name=groups,proto3" json:"groups,omitempty"`
 	LastError      string                 `protobuf:"bytes,10,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Aggregate events over the last 60 seconds. Never carry raw log text.
+	DnsFailures   int64 `protobuf:"varint,11,opt,name=dns_failures,json=dnsFailures,proto3" json:"dns_failures,omitempty"`
+	ProxyFailures int64 `protobuf:"varint,12,opt,name=proxy_failures,json=proxyFailures,proto3" json:"proxy_failures,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Traffic) Reset() {
@@ -135,6 +138,20 @@ func (x *Traffic) GetLastError() string {
 		return x.LastError
 	}
 	return ""
+}
+
+func (x *Traffic) GetDnsFailures() int64 {
+	if x != nil {
+		return x.DnsFailures
+	}
+	return 0
+}
+
+func (x *Traffic) GetProxyFailures() int64 {
+	if x != nil {
+		return x.ProxyFailures
+	}
+	return 0
 }
 
 type Source struct {
@@ -531,7 +548,7 @@ var File_home_proto protoreflect.FileDescriptor
 const file_home_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"home.proto\x12\ahome.v1\"\x85\x03\n" +
+	"home.proto\x12\ahome.v1\"\xcf\x03\n" +
 	"\aTraffic\x12\x18\n" +
 	"\arunning\x18\x01 \x01(\bR\arunning\x12!\n" +
 	"\fupload_bytes\x18\x02 \x01(\x03R\vuploadBytes\x12%\n" +
@@ -544,7 +561,9 @@ const file_home_proto_rawDesc = "" +
 	"\x06groups\x18\t \x03(\v2\x0e.home.v1.GroupR\x06groups\x12\x1d\n" +
 	"\n" +
 	"last_error\x18\n" +
-	" \x01(\tR\tlastError\"\xbc\x01\n" +
+	" \x01(\tR\tlastError\x12!\n" +
+	"\fdns_failures\x18\v \x01(\x03R\vdnsFailures\x12%\n" +
+	"\x0eproxy_failures\x18\f \x01(\x03R\rproxyFailures\"\xbc\x01\n" +
 	"\x06Source\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12!\n" +
 	"\fupload_bytes\x18\x02 \x01(\x03R\vuploadBytes\x12%\n" +

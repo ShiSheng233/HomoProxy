@@ -3,9 +3,21 @@ import UserNotifications
 
 @MainActor final class LogScreen: Screen {
     private var last: [HP_Event] = []
+    private var previousState = ""
     override func render(force: Bool) {
         let events = model.status.events
-        guard force || events != last else { return }
+        let current = model.status
+        let t = current.traffic
+        let values = [
+            model.serviceName, model.dhcpName,
+            !model.running ? "未确认" : !current.ipv6Ready ? "未就绪" : current.routerSeen ? "已发现路由器" : "等待路由器",
+            !model.running || !t.running ? "未确认" : "失败 \(t.dnsFailures) 次",
+            !model.running || !t.running ? "未确认" : "失败 \(t.proxyFailures) 次",
+            model.tunnel.title
+        ]
+        let key = values.joined() + current.fault
+        guard force || events != last || key != previousState else { return }
+        previousState = key
         last = events
         let notify = ActionButton("开启通知",symbol:"bell") {
             Task {
@@ -38,7 +50,11 @@ import UserNotifications
             rows.append(UI.row([icon,UI.text(e.category,12,.medium).fixedWidth(70),text,UI.spacer(),time]))
         }
         if rows.isEmpty { rows.append(UI.text("暂无记录",13,.regular,.secondaryLabelColor)) }
-        display([link,UI.card(rows)])
+        let names = ["VM 网关","DHCP","IPv6","DNS（近一分钟）","代理连接（近一分钟）","本机代理"]
+        let signs = ["network","number","globe","magnifyingglass","arrow.left.arrow.right","macmini"]
+        var checks: [NSView] = names.indices.map { i in UI.link(signs[i], names[i], values[i]) }
+        if !current.fault.isEmpty && model.connected { checks.append(UI.text(current.fault,13,.medium,.systemOrange)) }
+        display([UI.card(checks),link,UI.card(rows)])
     }
 }
 

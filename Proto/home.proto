@@ -14,6 +14,9 @@ message Traffic {
   string current_node = 8;
   repeated Group groups = 9;
   string last_error = 10;
+  // Aggregate events over the last 60 seconds. Never carry raw log text.
+  int64 dns_failures = 11;
+  int64 proxy_failures = 12;
 }
 message Source {
   string source = 1;

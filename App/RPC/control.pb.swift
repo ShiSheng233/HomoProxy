@@ -294,9 +294,14 @@ nonisolated struct HP_Status: @unchecked Sendable {
     set {_uniqueStorage()._dns6 = newValue}
   }
 
-  var relaySeen: Bool {
-    get {_storage._relaySeen}
-    set {_uniqueStorage()._relaySeen = newValue}
+  var routerSeen: Bool {
+    get {_storage._routerSeen}
+    set {_uniqueStorage()._routerSeen = newValue}
+  }
+
+  var droppedPackets: Int64 {
+    get {_storage._droppedPackets}
+    set {_uniqueStorage()._droppedPackets = newValue}
   }
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -717,7 +722,7 @@ nonisolated extension HP_Rule: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Status"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}relay_seen\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}router_seen\0\u{3}dropped_packets\0")
 
   fileprivate class _StorageClass {
     var _revision: Int64 = 0
@@ -734,7 +739,8 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     var _traffic: HP_Traffic? = nil
     var _config: HP_Settings? = nil
     var _dns6: String = String()
-    var _relaySeen: Bool = false
+    var _routerSeen: Bool = false
+    var _droppedPackets: Int64 = 0
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -759,7 +765,8 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       _traffic = source._traffic
       _config = source._config
       _dns6 = source._dns6
-      _relaySeen = source._relaySeen
+      _routerSeen = source._routerSeen
+      _droppedPackets = source._droppedPackets
     }
   }
 
@@ -792,7 +799,8 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         case 12: try { try decoder.decodeSingularMessageField(value: &_storage._traffic) }()
         case 13: try { try decoder.decodeSingularMessageField(value: &_storage._config) }()
         case 14: try { try decoder.decodeSingularStringField(value: &_storage._dns6) }()
-        case 15: try { try decoder.decodeSingularBoolField(value: &_storage._relaySeen) }()
+        case 15: try { try decoder.decodeSingularBoolField(value: &_storage._routerSeen) }()
+        case 16: try { try decoder.decodeSingularInt64Field(value: &_storage._droppedPackets) }()
         default: break
         }
       }
@@ -847,8 +855,11 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       if !_storage._dns6.isEmpty {
         try visitor.visitSingularStringField(value: _storage._dns6, fieldNumber: 14)
       }
-      if _storage._relaySeen != false {
-        try visitor.visitSingularBoolField(value: _storage._relaySeen, fieldNumber: 15)
+      if _storage._routerSeen != false {
+        try visitor.visitSingularBoolField(value: _storage._routerSeen, fieldNumber: 15)
+      }
+      if _storage._droppedPackets != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._droppedPackets, fieldNumber: 16)
       }
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -873,7 +884,8 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         if _storage._traffic != rhs_storage._traffic {return false}
         if _storage._config != rhs_storage._config {return false}
         if _storage._dns6 != rhs_storage._dns6 {return false}
-        if _storage._relaySeen != rhs_storage._relaySeen {return false}
+        if _storage._routerSeen != rhs_storage._routerSeen {return false}
+        if _storage._droppedPackets != rhs_storage._droppedPackets {return false}
         return true
       }
       if !storagesAreEqual {return false}

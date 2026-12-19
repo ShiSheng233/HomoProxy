@@ -41,6 +41,7 @@ enum Page: String, CaseIterable {
     private var timer: Task<Void, Never>?
     private var lastRefresh = Date.distantPast
     private var lastIssue = ""
+    private var localIssue = ""
     private var actionInProgress = false
     var render: (() -> Void)?
     var problem: ((String) -> Void)?
@@ -111,7 +112,13 @@ enum Page: String, CaseIterable {
                 try? await Task.sleep(for: .seconds(2))
                 guard let self, !Task.isCancelled else { return }
                 if self.tunnel.connected {
-                    if let current = try? await self.tunnel.snapshot() { self.localTraffic = current }
+                    if let current = try? await self.tunnel.snapshot() {
+                        self.localTraffic = current
+                        let issue = current.dnsFailures >= 3 ? "本机 DNS 多次解析失败" :
+                            current.proxyFailures >= 3 ? "本机代理多次连接失败" : ""
+                        if issue != self.localIssue && !issue.isEmpty { self.notify?(issue) }
+                        self.localIssue = issue
+                    }
                 } else { self.localTraffic = HP_Traffic() }
                 self.render?()
                 if self.connected && !self.settings.port.isEmpty && !self.busy && self.workspace.autoUpdate && !self.workspace.subscription.isEmpty &&

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"dev.shisheng.homoproxy/gateway/api"
 	pb "dev.shisheng.homoproxy/gateway/api/control"
 	"dev.shisheng.homoproxy/gateway/internal/lan"
 	"dev.shisheng.homoproxy/gateway/internal/peerauth"
@@ -192,9 +193,11 @@ func (s *Server) maintain() {
 		if reason := health(s.live.lan.Status(now), s.state.DHCP); reason != "" {
 			fault = reason
 		}
-		if s.live.coreMu.TryLock() {
+		if fault == "" && s.live.coreMu.TryLock() {
 			if s.live.fault != "" {
 				fault = s.live.fault
+			} else if s.live.current != nil {
+				fault = proxyIssue(s.live.current.Snapshot())
 			}
 			s.live.coreMu.Unlock()
 		}
@@ -480,7 +483,8 @@ func (s *Server) snapshot() *pb.Status {
 	r.Ready = st.VMReady
 	r.DhcpReady = st.DHCPReady
 	r.Ipv6Ready = st.IPv6Ready
-	r.RelaySeen = st.RouterSeen
+	r.RouterSeen = st.RouterSeen
+	r.DroppedPackets = s.live.drops.Load()
 	r.VmMac = lan.MAC(s.live.link.MAC()).String()
 	if r.Config.Ipv6 {
 		r.Dns6 = lan.DNS6(s.live.link.MAC()).String()
@@ -500,8 +504,23 @@ func (s *Server) snapshot() *pb.Status {
 	if r.Fault == "" {
 		r.Fault = problem
 	}
-	if r.Fault == "" && traffic.GetLastError() != "" {
-		r.Fault = "代理处理异常，请检查节点"
+	if r.Fault == "" {
+		r.Fault = proxyIssue(traffic)
 	}
 	return r
+}
+
+// Errors are classified inside the worker. Never reflect raw node or DNS
+// errors into user notifications, saved history or admin RPC replies.
+func proxyIssue(t *api.Traffic) string {
+	switch {
+	case t.GetLastError() != "":
+		return "代理处理异常，请检查节点"
+	case t.GetDnsFailures() >= 3:
+		return "最近一分钟 DNS 多次解析失败"
+	case t.GetProxyFailures() >= 3:
+		return "最近一分钟代理多次连接失败"
+	default:
+		return ""
+	}
 }

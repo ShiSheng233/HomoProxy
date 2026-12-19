@@ -64,7 +64,8 @@ message Status {
   Traffic traffic = 12;
   Settings config = 13;
   string dns6 = 14;
-  bool relay_seen = 15;
+  bool router_seen = 15;
+  int64 dropped_packets = 16;
 }
 message Device {
   string mac = 1;

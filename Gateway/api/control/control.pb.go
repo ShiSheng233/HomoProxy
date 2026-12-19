@@ -586,24 +586,25 @@ func (x *Rule) GetOutbound() string {
 }
 
 type Status struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	Running       bool                   `protobuf:"varint,2,opt,name=running,proto3" json:"running,omitempty"`
-	Ready         bool                   `protobuf:"varint,3,opt,name=ready,proto3" json:"ready,omitempty"`
-	DhcpEnabled   bool                   `protobuf:"varint,4,opt,name=dhcp_enabled,json=dhcpEnabled,proto3" json:"dhcp_enabled,omitempty"`
-	DhcpReady     bool                   `protobuf:"varint,5,opt,name=dhcp_ready,json=dhcpReady,proto3" json:"dhcp_ready,omitempty"`
-	Ipv6Ready     bool                   `protobuf:"varint,6,opt,name=ipv6_ready,json=ipv6Ready,proto3" json:"ipv6_ready,omitempty"`
-	VmMac         string                 `protobuf:"bytes,7,opt,name=vm_mac,json=vmMac,proto3" json:"vm_mac,omitempty"`
-	Fault         string                 `protobuf:"bytes,8,opt,name=fault,proto3" json:"fault,omitempty"`
-	Devices       []*Device              `protobuf:"bytes,9,rep,name=devices,proto3" json:"devices,omitempty"`
-	Events        []*Event               `protobuf:"bytes,10,rep,name=events,proto3" json:"events,omitempty"`
-	Ports         []*Port                `protobuf:"bytes,11,rep,name=ports,proto3" json:"ports,omitempty"`
-	Traffic       *api.Traffic           `protobuf:"bytes,12,opt,name=traffic,proto3" json:"traffic,omitempty"`
-	Config        *Settings              `protobuf:"bytes,13,opt,name=config,proto3" json:"config,omitempty"`
-	Dns6          string                 `protobuf:"bytes,14,opt,name=dns6,proto3" json:"dns6,omitempty"`
-	RelaySeen     bool                   `protobuf:"varint,15,opt,name=relay_seen,json=relaySeen,proto3" json:"relay_seen,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Revision       int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	Running        bool                   `protobuf:"varint,2,opt,name=running,proto3" json:"running,omitempty"`
+	Ready          bool                   `protobuf:"varint,3,opt,name=ready,proto3" json:"ready,omitempty"`
+	DhcpEnabled    bool                   `protobuf:"varint,4,opt,name=dhcp_enabled,json=dhcpEnabled,proto3" json:"dhcp_enabled,omitempty"`
+	DhcpReady      bool                   `protobuf:"varint,5,opt,name=dhcp_ready,json=dhcpReady,proto3" json:"dhcp_ready,omitempty"`
+	Ipv6Ready      bool                   `protobuf:"varint,6,opt,name=ipv6_ready,json=ipv6Ready,proto3" json:"ipv6_ready,omitempty"`
+	VmMac          string                 `protobuf:"bytes,7,opt,name=vm_mac,json=vmMac,proto3" json:"vm_mac,omitempty"`
+	Fault          string                 `protobuf:"bytes,8,opt,name=fault,proto3" json:"fault,omitempty"`
+	Devices        []*Device              `protobuf:"bytes,9,rep,name=devices,proto3" json:"devices,omitempty"`
+	Events         []*Event               `protobuf:"bytes,10,rep,name=events,proto3" json:"events,omitempty"`
+	Ports          []*Port                `protobuf:"bytes,11,rep,name=ports,proto3" json:"ports,omitempty"`
+	Traffic        *api.Traffic           `protobuf:"bytes,12,opt,name=traffic,proto3" json:"traffic,omitempty"`
+	Config         *Settings              `protobuf:"bytes,13,opt,name=config,proto3" json:"config,omitempty"`
+	Dns6           string                 `protobuf:"bytes,14,opt,name=dns6,proto3" json:"dns6,omitempty"`
+	RouterSeen     bool                   `protobuf:"varint,15,opt,name=router_seen,json=routerSeen,proto3" json:"router_seen,omitempty"`
+	DroppedPackets int64                  `protobuf:"varint,16,opt,name=dropped_packets,json=droppedPackets,proto3" json:"dropped_packets,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Status) Reset() {
@@ -734,11 +735,18 @@ func (x *Status) GetDns6() string {
 	return ""
 }
 
-func (x *Status) GetRelaySeen() bool {
+func (x *Status) GetRouterSeen() bool {
 	if x != nil {
-		return x.RelaySeen
+		return x.RouterSeen
 	}
 	return false
+}
+
+func (x *Status) GetDroppedPackets() int64 {
+	if x != nil {
+		return x.DroppedPackets
+	}
+	return 0
 }
 
 type Device struct {
@@ -1062,7 +1070,7 @@ const file_control_proto_rawDesc = "" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x1a\n" +
-	"\boutbound\x18\x04 \x01(\tR\boutbound\"\xe4\x03\n" +
+	"\boutbound\x18\x04 \x01(\tR\boutbound\"\x8f\x04\n" +
 	"\x06Status\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -1080,9 +1088,10 @@ const file_control_proto_rawDesc = "" +
 	"\x05ports\x18\v \x03(\v2\r.home.v1.PortR\x05ports\x12*\n" +
 	"\atraffic\x18\f \x01(\v2\x10.home.v1.TrafficR\atraffic\x12)\n" +
 	"\x06config\x18\r \x01(\v2\x11.home.v1.SettingsR\x06config\x12\x12\n" +
-	"\x04dns6\x18\x0e \x01(\tR\x04dns6\x12\x1d\n" +
-	"\n" +
-	"relay_seen\x18\x0f \x01(\bR\trelaySeen\"\xfb\x01\n" +
+	"\x04dns6\x18\x0e \x01(\tR\x04dns6\x12\x1f\n" +
+	"\vrouter_seen\x18\x0f \x01(\bR\n" +
+	"routerSeen\x12'\n" +
+	"\x0fdropped_packets\x18\x10 \x01(\x03R\x0edroppedPackets\"\xfb\x01\n" +
 	"\x06Device\x12\x10\n" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x12\x12\n" +

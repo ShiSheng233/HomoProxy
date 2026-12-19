@@ -17,8 +17,8 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-// Snapshot is also the wire format for the Network Extension. Bytes count
-// routed payload, not Ethernet headers, DNS handled by the core or retransmits.
+// Snapshot counts routed payload, excluding Ethernet headers, DNS handled by
+// the core and retransmits. Failure counts cover the most recent 60 seconds.
 type Snapshot struct {
 	Running        bool         `json:"running"`
 	UploadBytes    int64        `json:"uploadBytes"`
@@ -30,6 +30,8 @@ type Snapshot struct {
 	CurrentNode    string       `json:"currentNode"`
 	Groups         []Group      `json:"groups"`
 	LastError      string       `json:"lastError"`
+	DNSFailures    int64        `json:"dnsFailures"`
+	ProxyFailures  int64        `json:"proxyFailures"`
 }
 
 type Device struct {
@@ -73,6 +75,7 @@ func (e *Engine) Snapshot() Snapshot {
 		return s
 	}
 	s.Running = true
+	s.DNSFailures, s.ProxyFailures = current.diagnostics.counts(time.Now())
 	manager := current.core.Outbound()
 	s.CurrentNode = group.RealTag(manager.Default(), N.NetworkTCP)
 	for _, ob := range manager.Outbounds() {

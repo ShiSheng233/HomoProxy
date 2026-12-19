@@ -45,6 +45,11 @@ nonisolated struct HP_Traffic: Sendable {
 
   var lastError: String = String()
 
+  /// Aggregate events over the last 60 seconds. Never carry raw log text.
+  var dnsFailures: Int64 = 0
+
+  var proxyFailures: Int64 = 0
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -168,7 +173,7 @@ fileprivate nonisolated let _protobuf_package = "home.v1"
 
 nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Traffic"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}upload_bytes\0\u{3}download_bytes\0\u{3}tcp_connections\0\u{3}udp_connections\0\u{1}devices\0\u{1}connections\0\u{3}current_node\0\u{1}groups\0\u{3}last_error\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}upload_bytes\0\u{3}download_bytes\0\u{3}tcp_connections\0\u{3}udp_connections\0\u{1}devices\0\u{1}connections\0\u{3}current_node\0\u{1}groups\0\u{3}last_error\0\u{3}dns_failures\0\u{3}proxy_failures\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -186,6 +191,8 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 8: try { try decoder.decodeSingularStringField(value: &self.currentNode) }()
       case 9: try { try decoder.decodeRepeatedMessageField(value: &self.groups) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.lastError) }()
+      case 11: try { try decoder.decodeSingularInt64Field(value: &self.dnsFailures) }()
+      case 12: try { try decoder.decodeSingularInt64Field(value: &self.proxyFailures) }()
       default: break
       }
     }
@@ -222,6 +229,12 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if !self.lastError.isEmpty {
       try visitor.visitSingularStringField(value: self.lastError, fieldNumber: 10)
     }
+    if self.dnsFailures != 0 {
+      try visitor.visitSingularInt64Field(value: self.dnsFailures, fieldNumber: 11)
+    }
+    if self.proxyFailures != 0 {
+      try visitor.visitSingularInt64Field(value: self.proxyFailures, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -236,6 +249,8 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.currentNode != rhs.currentNode {return false}
     if lhs.groups != rhs.groups {return false}
     if lhs.lastError != rhs.lastError {return false}
+    if lhs.dnsFailures != rhs.dnsFailures {return false}
+    if lhs.proxyFailures != rhs.proxyFailures {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

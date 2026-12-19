@@ -637,6 +637,7 @@ enum ViewModelChecks {
         try await previewFixtures()
         #endif
         count += try checkDeviceList()
+        count += try checkPolicies()
         try historicalDecisions()
         try transportMapping()
         try profileStorage()

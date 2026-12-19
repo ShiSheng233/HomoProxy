@@ -1,0 +1,325 @@
+import AppKit
+import QuartzCore
+
+/// Browsing and switching are primary. The original sing-box document is
+/// edited separately, so opening this screen never reveals account details.
+@MainActor final class PolicyScreen: Screen, NSSearchFieldDelegate {
+    private let search = NSSearchField()
+    private let body = UI.column([],spacing:16)
+    private var folded = Set<String>()
+    private var searchFolded = Set<String>()
+    private var pages = [String:Int]()
+    private var searchPages = [String:Int]()
+    private var sections = [String:PolicyDisclosure]()
+    private var order = [String]()
+    private var standalone: NSView?
+    private var standaloneNodes = [PolicyViewModel.Node]()
+    private var standaloneColumns = 0
+    private var standalonePage = 0
+    private var moving = Set<String>()
+    private var animation: Task<Void,Never>?
+    private var observation: DisclosureObservation?
+    private var projection: PolicyViewModel?
+    private var original = ""
+    private var active = [HP_Group]()
+    private var picks = [String:String]()
+    private var columns = 3
+    private var loaded = false
+    private lazy var editor = ActionButton("编辑配置", symbol:"slider.horizontal.3") { [weak self] in self?.edit() }
+    private lazy var collapse = ActionButton("",symbol:"rectangle.compress.vertical") { [weak self] in self?.foldAll() }
+    private var searching: Bool { !search.stringValue.trimmed.isEmpty }
+    private var collapsed: Set<String> {
+        get { searching ? searchFolded : folded }
+        set { if searching { searchFolded = newValue } else { folded = newValue } }
+    }
+
+    override func loadView() {
+        super.loadView()
+        search.placeholderString = "搜索策略组或节点"
+        search.delegate = self
+        search.setAccessibilityLabel("搜索策略组或节点")
+        search.fixedWidth(226)
+        titleActions = [editor]
+        collapse.imagePosition = .imageOnly
+        collapse.toolTip = "展开或折叠全部策略组"
+        collapse.setAccessibilityLabel("展开或折叠全部策略组")
+        display([UI.row([search,UI.spacer(),collapse]),body])
+        loaded = true
+        render(force:true)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = scroll.contentView.bounds.width
+        guard loaded, width > 0 else { return }
+        let target = width >= 948 ? 4 : width >= 679 ? 3 : 2
+        if columns != target {
+            columns = target
+            rebuild()
+        }
+    }
+
+    override func render(force: Bool) {
+        guard loaded else { return }
+        let groups = model.running ? model.status.traffic.groups : model.localTraffic.groups
+        guard force || original != model.workspace.profile || active != groups || picks != model.settings.selections else { return }
+        original = model.workspace.profile
+        active = groups; picks = model.settings.selections
+        projection = PolicyViewModel(profile:original,live:groups,selections:picks)
+        folded.formIntersection((projection?.groups ?? []).map(\.tag))
+        rebuild()
+    }
+
+    override func viewWillDisappear() {
+        finishMotion()
+        super.viewWillDisappear()
+    }
+
+    func controlTextDidChange(_ obj:Notification) {
+        finishMotion()
+        searchFolded.removeAll()
+        searchPages.removeAll()
+        rebuild()
+    }
+
+    private func foldAll() {
+        setFolded(order, to: !Set(order).isSubset(of: collapsed))
+    }
+
+    private func updateCollapseButton() {
+        let expand = !order.isEmpty && Set(order).isSubset(of: collapsed)
+        let title = expand ? "展开全部策略组" : "收起全部策略组"
+        collapse.image = NSImage(systemSymbolName: expand ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
+                                 accessibilityDescription: title)
+        collapse.toolTip = title
+        collapse.setAccessibilityLabel(title)
+        collapse.isEnabled = !order.isEmpty
+    }
+
+    private var canAnimate: Bool {
+        !model.isPreview && isViewLoaded && view.allowsInteractionMotion
+    }
+
+    private func setFolded(_ keys: [String], to closed: Bool) {
+        var newState = collapsed
+        let now = CACurrentMediaTime()
+        let animate = canAnimate
+        for key in keys {
+            guard let section = sections[key] else { continue }
+            if closed { newState.insert(key) } else { newState.remove(key) }
+            section.target(collapsed: closed, at: now, animated: animate)
+            if animate { moving.insert(key) }
+        }
+        collapsed = newState
+        updateCollapseButton()
+        guard animate, let window = view.window else { finishMotion(); return }
+        guard animation == nil, !moving.isEmpty else { return }
+        observation = DisclosureObservation(window: window) { [weak self] in self?.finishMotion() }
+        animation = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard self.canAnimate else { self.finishMotion(); return }
+                let time = CACurrentMediaTime()
+                self.moving = self.moving.filter { self.sections[$0]?.advance(to: time) == true }
+                self.view.layoutSubtreeIfNeeded()
+                if self.moving.isEmpty { self.finishMotion(); return }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+    }
+
+    private func finishMotion() {
+        animation?.cancel()
+        animation = nil
+        observation = nil
+        for key in moving { sections[key]?.finish() }
+        moving.removeAll()
+    }
+
+    #if DEBUG
+    /// Deterministic timeline for the offline gallery. No task or observer.
+    var firstGroupHeight: CGFloat? { order.first.flatMap { sections[$0]?.bounds.height } }
+    func sampleDisclosure(at fraction: Double) {
+        guard model.isPreview, fraction.isFinite else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let key = order.first, let first = sections[key] else { return }
+        first.sample(at: fraction)
+        if fraction >= 1 { collapsed.insert(key) } else { collapsed.remove(key) }
+        updateCollapseButton()
+        view.layoutSubtreeIfNeeded()
+    }
+    #endif
+
+    private func edit() {
+        let form = ProfileScreen(model,navigate)
+        form.preferredContentSize = NSSize(width:720,height:604)
+        presentAsSheet(form)
+    }
+
+    private func rebuild() {
+        guard let visible = projection?.filtered(search.stringValue) else { return }
+        order = visible.groups.map(\.tag)
+        let current = Set(order)
+        moving.formIntersection(current)
+        sections = sections.filter { current.contains($0.key) }
+        let state = collapsed
+        var desired: [NSView] = []
+        for group in visible.groups {
+            let tag = group.tag
+            let closed = state.contains(tag)
+            let section = sections[tag] ?? PolicyDisclosure(tag: tag, collapsed: closed) { [weak self] next in
+                self?.setFolded([tag], to: next)
+            }
+            sections[tag] = section
+            if section.collapsed != closed {
+                section.target(collapsed: closed, at: 0, animated: false)
+            }
+            section.update(group, columns: columns, page: page(for: tag)) {
+                grid(group.nodes, group: group)
+            }
+            desired.append(section)
+        }
+        if !visible.standalone.isEmpty {
+            if standalone == nil || standaloneNodes != visible.standalone || standaloneColumns != columns || standalonePage != page(for: "") {
+                standalone = UI.card([UI.title("独立节点")] + grid(visible.standalone,group:nil),padding:16)
+                standaloneNodes = visible.standalone
+                standaloneColumns = columns
+                standalonePage = page(for: "")
+            }
+            if let standalone { desired.append(standalone) }
+        }
+        if desired.isEmpty {
+            desired.append(UI.card([UI.text("没有匹配的节点",13,.regular,.secondaryLabelColor)]))
+        }
+        let keep = Set(desired.map { ObjectIdentifier($0) })
+        for old in body.arrangedSubviews where !keep.contains(ObjectIdentifier(old)) { old.removeFromSuperview() }
+        for (index, child) in desired.enumerated() {
+            if body.arrangedSubviews.indices.contains(index), body.arrangedSubviews[index] === child { continue }
+            let new = child.superview !== body
+            body.insertArrangedSubview(child, at: index)
+            if new { child.widthAnchor.constraint(equalTo:body.widthAnchor).isActive = true }
+        }
+        updateCollapseButton()
+    }
+
+    private func page(for key: String) -> Int {
+        (searching ? searchPages[key] : pages[key]) ?? 0
+    }
+
+    private func go(to index: Int, for key: String) {
+        let direction: CGFloat = index > page(for:key) ? 6 : -6
+        if searching { searchPages[key] = index } else { pages[key] = index }
+        rebuild()
+        let group = key.isEmpty ? standalone : sections[key]
+        group?.revealContent(x:direction)
+    }
+
+    private func grid(_ all:[PolicyViewModel.Node],group:PolicyViewModel.Group?) -> [NSView] {
+        let key = group?.tag ?? ""
+        let limit = columns * 4
+        let count = max(1,(all.count + limit - 1)/limit)
+        let index = min(count - 1, page(for: key))
+        let nodes = Array(all.dropFirst(index*limit).prefix(limit))
+        var rows = [NSView]()
+        for offset in stride(from:0,to:nodes.count,by:columns) {
+            var tiles = [NSView]()
+            for node in nodes.dropFirst(offset).prefix(columns) {
+                let selectable = group?.kind == "selector" && !node.selected
+                let button = PolicyTile(node,selectable:selectable) { [weak self] in
+                    guard let self, let group, selectable, !self.model.busy else {return}
+                    self.model.run {
+                        try await self.model.selectNode(group:group.tag,node:node.tag)
+                    }
+                }
+                tiles.append(button)
+            }
+            while tiles.count < columns { tiles.append(NSView()) }
+            let row = UI.row(tiles,spacing:10)
+            row.distribution = .fillEqually
+            rows.append(row.fixedHeight(64))
+        }
+        if count > 1 {
+            let previous = ActionButton("",symbol:"chevron.left") { [weak self] in self?.go(to: index-1, for: key) }
+            let next = ActionButton("",symbol:"chevron.right") { [weak self] in self?.go(to: index+1, for: key) }
+            previous.isEnabled = index>0; next.isEnabled = index+1<count
+            previous.setAccessibilityLabel("上一页");next.setAccessibilityLabel("下一页")
+            rows.append(UI.row([UI.spacer(),previous,UI.text("\(index+1) / \(count)",12,.regular,.secondaryLabelColor),next]).fixedHeight(26))
+        }
+        return rows
+    }
+}
+
+/// A single, short-lived set of observations serves the whole page even
+/// when every group is moving. No observer remains after the last frame.
+private final class DisclosureObservation {
+    private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
+
+    @MainActor init(window: NSWindow, stop: @escaping @MainActor @Sendable () -> Void) {
+        func listen(_ center: NotificationCenter, _ names: [Notification.Name], object: AnyObject? = nil) {
+            for name in names {
+                let token = center.addObserver(forName: name, object: object, queue: .main) { _ in
+                    MainActor.assumeIsolated { stop() }
+                }
+                tokens.append((center, token))
+            }
+        }
+        listen(.default, [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification,
+                          NSWindow.didChangeOcclusionStateNotification, NSWindow.didResignKeyNotification], object: window)
+        listen(.default, [NSApplication.didResignActiveNotification, NSApplication.didHideNotification,
+                          .NSProcessInfoPowerStateDidChange])
+        listen(NSWorkspace.shared.notificationCenter, [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                                       NSWorkspace.screensDidSleepNotification])
+    }
+
+    deinit {
+        for (center, token) in tokens { center.removeObserver(token) }
+    }
+}
+
+@MainActor private final class PolicyTile: NSButton {
+    private let chosen:Bool
+    private let selectable:Bool
+    private let onSelect:()->Void
+    init(_ node:PolicyViewModel.Node,selectable:Bool,onSelect:@escaping ()->Void) {
+        self.chosen = node.selected; self.selectable = selectable; self.onSelect = onSelect
+        super.init(frame:.zero)
+        let names: [String:String] = ["direct":"直连","block":"拦截","urltest":"自动选择","selector":"手动选择",
+                                     "shadowsocks":"Shadowsocks","vmess":"VMess","trojan":"Trojan","hysteria2":"Hysteria 2"]
+        let detail = node.path.isEmpty ? (names[node.kind] == node.tag ? node.kind.uppercased() : names[node.kind] ?? node.kind.uppercased()) : node.path.joined(separator:" → ")
+        title = ""; isBordered = false
+        setButtonType(.momentaryChange)
+        target = self; action = #selector(pick)
+        let name = UI.text(node.tag,14,.semibold,chosen ? Page.profile.accent : .labelColor)
+        let kind = UI.text(detail,11,.regular,.secondaryLabelColor)
+        kind.isHidden = detail == node.tag
+        name.isSelectable = false; kind.isSelectable = false
+        var items: [NSView] = [UI.column([name,kind],spacing:4)]
+        if chosen {items.append(UI.symbol("checkmark.circle.fill",size:15,tint:Page.profile.accent).fixedWidth(18))}
+        let contents = UI.row(items,spacing:7)
+        addPinned(contents,inset:12)
+        fixedHeight(64)
+        toolTip = node.tag + "\n" + detail
+        setAccessibilityLabel(node.tag + (chosen ? "，已选中" : ""))
+        if !selectable {setAccessibilityRole(.staticText)}
+        wantsLayer = true
+        layer?.cornerCurve = .continuous; layer?.cornerRadius = 11
+        layer?.borderWidth = chosen ? 1.4 : 0.7
+        updateColors()
+    }
+    required init?(coder:NSCoder){nil}
+    override func hitTest(_ point:NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override var acceptsFirstResponder:Bool {selectable}
+    override func resetCursorRects() { if selectable { addCursorRect(bounds,cursor:.pointingHand) } }
+    override func viewDidChangeEffectiveAppearance() {super.viewDidChangeEffectiveAppearance();updateColors()}
+    private func updateColors() {
+        layer?.backgroundColor = (chosen ? Page.profile.accent.withAlphaComponent(0.105) : NSColor.labelColor.withAlphaComponent(0.033)).cgColor
+        layer?.borderColor = (chosen ? Page.profile.accent.withAlphaComponent(0.77) : NSColor.labelColor.withAlphaComponent(0.085)).cgColor
+    }
+    @objc private func pick(){if selectable {onSelect()}}
+}
+
+#if DEBUG
+#Preview("策略组", traits:.fixedLayout(width:810,height:640)){
+    PolicyScreen(.preview(.ready)) { _ in }
+}
+#endif

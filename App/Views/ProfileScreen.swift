@@ -18,11 +18,17 @@ import UniformTypeIdentifiers
         url.placeholderString = "HTTPS 订阅地址"
         url.cell?.isScrollable = true
         url.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        url.widthAnchor.constraint(lessThanOrEqualToConstant:360).isActive = true
+        let urlWidth = url.widthAnchor.constraint(equalToConstant:360)
+        urlWidth.priority = .defaultHigh; urlWidth.isActive = true
         let load = ActionButton("导入文件",symbol:"square.and.arrow.down") { [weak self] in self?.importFile() }
+        let close = ActionButton("取消") { [weak self] in self?.dismiss(nil) }
+        close.keyEquivalent = "\u{1b}"
         let reset = ActionButton("还原") { [weak self] in self?.loadCurrent() }
         let file = NSScrollView()
         file.hasVerticalScroller = true; file.hasHorizontalScroller = false
-        file.borderType = .bezelBorder
+        file.borderType = .noBorder; file.scrollerStyle = .overlay; file.autohidesScrollers = true; file.drawsBackground = false
+        editor.drawsBackground = false
         editor.isRichText = false
         editor.font = .monospacedSystemFont(ofSize:12,weight:.regular)
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -37,9 +43,9 @@ import UniformTypeIdentifiers
         editor.delegate = self
         editor.setAccessibilityLabel("sing-box 配置")
         file.documentView = editor
-        display([UI.card([UI.row([url,refreshButton]),UI.row([automatic,UI.spacer(),notice])]),
-                 UI.row([UI.title("sing-box"),UI.spacer(),load]), file.fixedHeight(308),
-                 UI.row([undoButton,UI.spacer(),reset,saveButton])])
+        display([UI.card([UI.row([UI.text("订阅",13,.medium), url, refreshButton, UI.spacer(), automatic])]),
+                 UI.row([UI.title("sing-box"),notice,UI.spacer(),load]), UI.card([file.fixedHeight(304)],padding:10),
+                 UI.row([undoButton,UI.spacer(),reset,close,saveButton])])
         loadCurrent()
     }
     private func loadCurrent() {
@@ -48,7 +54,7 @@ import UniformTypeIdentifiers
         automatic.state = item.autoUpdate ? .on : .off
         editing = false; previewedURL = nil; stripInbounds = item.removeSubscriptionInbounds == true
         undoButton.isEnabled = item.previousProfile != nil
-        notice.stringValue = item.updated.map { "已更新 " + $0.formatted(date:.abbreviated,time:.shortened) } ?? ""
+        notice.stringValue = item.updated.map { "已更新 " + formatTime(Int64($0.timeIntervalSince1970)) } ?? ""
     }
     func textDidChange(_ notification: Notification) { editing = true }
     private func stage(_ text: String, remote: Bool) throws {
@@ -99,6 +105,7 @@ import UniformTypeIdentifiers
             try await self.model.updateProfile(source,subscription:subscription,automatic:auto,removeInbounds:self.stripInbounds)
             self.loadCurrent()
             if self.model.needsApply { self.notice.stringValue = "已保存在本机" }
+            if self.presentingViewController != nil { self.dismiss(nil) }
         }
     }
     override func render(force: Bool) {
@@ -110,44 +117,48 @@ import UniformTypeIdentifiers
 
 @MainActor final class RulesScreen: Screen {
     private var key = ""
+    private var editing = false
+    private lazy var manage: ActionButton = ActionButton("编辑",symbol:"pencil") { [weak self] in
+        guard let self else { return }
+        self.editing.toggle()
+        self.manage.title = self.editing ? "完成" : "编辑"
+        self.render(force:true)
+        self.scroll.contentView.revealContent(x:self.editing ? 5 : -5)
+    }
+    private lazy var create = ActionButton("新建规则",symbol:"plus") { [weak self] in self?.edit(nil) }
+
     override func render(force: Bool) {
-        let groups = model.status.traffic.groups
-        let next = "\(model.status.revision)" + groups.map { $0.tag+$0.selected }.joined()
+        if titleActions.isEmpty { titleActions = [manage,create] }
+        let next = "\(model.status.revision)"
         if !force && next == key { return }
         key = next
         let rules = model.settings.rules
         var sections = [NSView]()
-        if !groups.isEmpty {
-            var nodes: [NSView] = [UI.title("策略组")]
-            for group in groups {
-                if group.type == "selector" && !group.candidates.isEmpty {
-                    let picker = NSPopUpButton()
-                    picker.addItems(withTitles:group.candidates)
-                    picker.selectItem(withTitle:group.selected)
-                    picker.identifier = NSUserInterfaceItemIdentifier(group.tag)
-                    picker.target = self; picker.action = #selector(switchNode)
-                    nodes.append(UI.row([UI.text(group.tag),UI.spacer(),picker]))
-                } else {
-                    nodes.append(UI.link("arrow.triangle.2.circlepath",group.tag,group.selected))
+        if rules.isEmpty {
+            sections.append(UI.card([UI.text("跟随 sing-box 配置",13,.regular,.secondaryLabelColor)]))
+        } else {
+            var entries = [NSView]()
+            for (i,r) in rules.enumerated() {
+                let target = targetName(r.mac)
+                if !entries.isEmpty { entries.append(UI.separator()) }
+                let ordinal = UI.text("\(i + 1)",12,.medium,.secondaryLabelColor,mono:true).fixedWidth(22)
+                let description = UI.column([UI.text(r.value,14,.medium),UI.text(target,12,.regular,.secondaryLabelColor)],spacing:3,fill:false)
+                var line:[NSView] = [ordinal,description,UI.spacer(),UI.text(r.outbound,13,.medium,Page.rules.accent)]
+                if editing {
+                    let edit = ActionButton("",symbol:"pencil") { [weak self] in self?.edit(i) }
+                    let remove = ActionButton("",symbol:"trash") { [weak self] in
+                        guard let self, UI.answer("删除规则？",message:r.value,accept:"删除",destructive:true) else { return }
+                        var next = self.model.workspace; next.settings.rules.remove(at:i); self.save(next)
+                    }
+                    let up = ActionButton("",symbol:"arrow.up") { [weak self] in self?.move(i,by:-1) }
+                    let down = ActionButton("",symbol:"arrow.down") { [weak self] in self?.move(i,by:1) }
+                    up.toolTip = "上移";down.toolTip = "下移";edit.toolTip = "编辑";remove.toolTip = "删除"
+                    up.isEnabled = i>0;down.isEnabled = i+1<rules.count
+                    line += [up,down,edit,remove]
                 }
+                entries.append(UI.row(line,spacing:8))
             }
-            sections.append(UI.card(nodes))
-        }
-        let create = ActionButton("新建规则",symbol:"plus") { [weak self] in self?.edit(nil) }
-        sections.append(UI.row([UI.title("例外规则"),UI.spacer(),create]))
-        if rules.isEmpty { sections.append(UI.card([UI.text("跟随 sing-box 配置",13,.regular,.secondaryLabelColor)])) }
-        for (i,r) in rules.enumerated() {
-            let target = targetName(r.mac)
-            let edit = ActionButton("编辑") { [weak self] in self?.edit(i) }
-            let remove = ActionButton("删除") { [weak self] in
-                guard let self, UI.answer("删除规则？",message:r.value,accept:"删除",destructive:true) else { return }
-                var next = self.model.workspace; next.settings.rules.remove(at:i); self.save(next)
-            }
-            let up = ActionButton("",symbol:"arrow.up") { [weak self] in self?.move(i,by:-1) }
-            let down = ActionButton("",symbol:"arrow.down") { [weak self] in self?.move(i,by:1) }
-            up.toolTip = "上移"; down.toolTip = "下移"; up.isEnabled = i>0; down.isEnabled = i+1 < rules.count
-            let description = UI.column([UI.text(r.value,14,.medium),UI.text(target,12,.regular,.secondaryLabelColor)],spacing:3,fill:false)
-            sections.append(UI.card([UI.row([description,UI.spacer(),UI.text(r.outbound,13,.medium,.controlAccentColor),up,down,edit,remove],spacing:6)],padding:12))
+            sections.append(UI.card(entries))
         }
         display(sections)
     }
@@ -161,11 +172,6 @@ import UniformTypeIdentifiers
         guard w.settings.rules.indices.contains(i+delta) else { return }
         w.settings.rules.swapAt(i,i+delta)
         save(w)
-    }
-    @objc private func switchNode(_ button: NSPopUpButton) {
-        guard let group = button.identifier?.rawValue, let target = button.titleOfSelectedItem else { return }
-        let model = model
-        model.run { try await model.selectNode(group:group,node:target) }
     }
     private func edit(_ index: Int?) {
         let original = index.map { model.settings.rules[$0] } ?? RoutingRule()
@@ -185,7 +191,7 @@ import UniformTypeIdentifiers
         guard !tags.isEmpty else { UI.message("请先导入代理配置。"); return }
         node.addItems(withTitles:tags); node.selectItem(at:tags.firstIndex(of:original.outbound) ?? 0)
         let form = UI.form([("适用设备",scope),("匹配方式",type),("目标",field),("出口",node)])
-        let accepted = UI.edit("分流规则",content:form) {
+        let accepted = UI.edit("分流规则",content:form,width:374) {
             if field.stringValue.trimmed.isEmpty { throw Validation.message("请输入域名或 IP 网段。") }
         }
         if accepted {

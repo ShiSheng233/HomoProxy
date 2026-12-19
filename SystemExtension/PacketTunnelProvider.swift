@@ -17,16 +17,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         completionHandler: @escaping (Error?) -> Void
     ) {
         let config = options?["config"] as? String
+        let catalog = options?["book"] as? Data
         let lan = options?["lan"] as? String ?? ""
         control.async { [self] in
             guard self.pump == nil else { return completionHandler(TunnelFailure.busy) }
-            guard let config else { return completionHandler(TunnelFailure.profile) }
+            guard let config, let catalog, catalog.count <= (4 << 20), let book = try? HP_RouteBook(serializedBytes: catalog) else { return completionHandler(TunnelFailure.profile) }
             do {
                 let next = try TunnelLayout(config: config, lan: lan)
                 let pump = PacketPump(self.packetFlow) { [weak self] token in
                     self?.outputFailed(token)
                 }
-                try TunnelCore.start(config, token: pump.token)
+                try TunnelCore.start(config, book: book, token: pump.token)
                 self.pump = pump
                 self.changing = true
                 self.setTunnelNetworkSettings(next.settings()) { error in
@@ -88,7 +89,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             guard let pump = self.pump, let layout = self.layout else {
                 return respond(.failure(.stopped))
             }
-            guard data.count <= TunnelLayout.configLimit + 1024,
+            guard data.count <= TunnelLayout.configLimit + (4 << 20) + 1024,
                   let request = try? HP_TunnelCommand(serializedBytes: data) else {
                 return respond(.failure(.message))
             }
@@ -103,10 +104,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 do {
                     let next = try TunnelLayout(config: request.config, lan: request.lan)
                     if next == layout {
-                        try TunnelCore.reload(request.config)
+                        try TunnelCore.reload(request.config, book: request.book)
                         respond(.success)
                     } else {
-                        self.changeSettings(request.config, from: layout, to: next, pump: pump, respond: respond)
+                        self.changeSettings(request.config, book: request.book, from: layout, to: next, pump: pump, respond: respond)
                     }
                 } catch {
                     respond(.failure(error as? TunnelFailure ?? .reload))
@@ -122,6 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     // instead of leaving the Mac with an unreachable DNS address.
     private func changeSettings(
         _ config: String,
+        book: HP_RouteBook,
         from previous: TunnelLayout,
         to next: TunnelLayout,
         pump: PacketPump,
@@ -136,7 +138,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     return respond(.failure(.reload))
                 }
                 do {
-                    try TunnelCore.reload(config)
+                    try TunnelCore.reload(config, book: book)
                     self.layout = next
                     self.changing = false
                     respond(.success)
@@ -160,16 +162,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 }
 
 private enum TunnelCore {
-    static func start(_ config: String, token: UInt64) throws {
-        let error = config.withCString { HPTunnelStartFlow(UnsafeMutablePointer(mutating: $0), token) }
+    static func start(_ config: String, book: HP_RouteBook, token: UInt64) throws {
+        var payload = try HP_TracedConfig.with { $0.config = config; $0.book = book }.serializedData()
+        let error = payload.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            HPTunnelStartFlow(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count), token)
+        }
         if let error {
             HPTunnelFree(error)
             throw TunnelFailure.start
         }
     }
 
-    static func reload(_ config: String) throws {
-        let error = config.withCString { HPTunnelReload(UnsafeMutablePointer(mutating: $0)) }
+    static func reload(_ config: String, book: HP_RouteBook) throws {
+        var payload = try HP_TracedConfig.with { $0.config = config; $0.book = book }.serializedData()
+        let error = payload.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            HPTunnelReload(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
+        }
         if let error {
             HPTunnelFree(error)
             throw TunnelFailure.reload

@@ -91,7 +91,7 @@ import SystemExtensions
             throw Validation.message("本机代理尚未就绪，请稍后重试。")
         }
         do {
-            try session.startTunnel(options: ["config": config.config as NSString, "lan": config.lan as NSString])
+            try session.startTunnel(options: ["config": config.config as NSString, "lan": config.lan as NSString, "book": try config.book.serializedData() as NSData])
         } catch {
             activated = false
             throw Validation.message("无法启动本机代理，请检查网络扩展和 VPN 权限。")
@@ -121,6 +121,7 @@ import SystemExtensions
         command.action = "reload"
         command.config = config.config
         command.lan = config.lan
+        command.book = config.book
         _ = try await exchange(command, timeout: .seconds(25))
     }
 

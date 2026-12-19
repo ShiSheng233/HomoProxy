@@ -104,3 +104,28 @@ func TestLargeBatchAndFrameLimit(t *testing.T) {
 		t.Fatal("packet-count limit did not preserve batch boundaries")
 	}
 }
+
+func TestTracedTunnelMessageLimits(t *testing.T) {
+	value := &api.TracedConfig{Config: "{}", Book: &api.RouteBook{Rules: []*api.RuleSource{{Kind: "profile", Number: 3}}, Manual: map[string]string{"媒体": "线路 A"}}}
+	message, err := proto.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := decodeProfile(message)
+	if err != nil || !proto.Equal(result, value) {
+		t.Fatalf("provider profile mismatch: %v", err)
+	}
+	malformed := [][]byte{nil, {1, 2, 3}, message[:len(message)-1]}
+	for _, cfg := range []*api.TracedConfig{{Config: "{}"}, {Book: &api.RouteBook{}}, {Config: string(bytes.Repeat([]byte{'x'}, (8<<20)+1)), Book: &api.RouteBook{}}} {
+		b, err := proto.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		malformed = append(malformed, b)
+	}
+	for i, data := range malformed {
+		if _, err := decodeProfile(data); err == nil {
+			t.Fatalf("accepted invalid message %d", i)
+		}
+	}
+}

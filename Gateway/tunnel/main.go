@@ -16,7 +16,9 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"dev.shisheng.homoproxy/gateway/api"
 	"dev.shisheng.homoproxy/gateway/internal/engine"
+	"google.golang.org/protobuf/proto"
 )
 
 var provider struct {
@@ -33,14 +35,18 @@ func result(err error) *C.char {
 }
 
 //export HPTunnelStartFlow
-func HPTunnelStartFlow(config *C.char, token C.uint64_t) *C.char {
+func HPTunnelStartFlow(message *C.uint8_t, length C.int, token C.uint64_t) *C.char {
+	cfg, err := decodeControl(message, length)
+	if err != nil {
+		return result(err)
+	}
 	provider.Lock()
 	defer provider.Unlock()
 	if provider.core != nil || token == 0 {
 		return result(errors.New("packet tunnel session is not available"))
 	}
 	flow := newPacketFlow(uint64(token))
-	if err := flow.core.StartOrReload(C.GoString(config)); err != nil {
+	if err := flow.core.StartTraced(cfg.Config, cfg.Book); err != nil {
 		flow.stop()
 		return result(errors.Join(err, flow.core.Close()))
 	}
@@ -90,13 +96,17 @@ func HPTunnelStart(config *C.char, fd C.int) *C.char {
 }
 
 //export HPTunnelReload
-func HPTunnelReload(config *C.char) *C.char {
+func HPTunnelReload(message *C.uint8_t, length C.int) *C.char {
+	cfg, err := decodeControl(message, length)
+	if err != nil {
+		return result(err)
+	}
 	provider.Lock()
 	defer provider.Unlock()
 	if provider.core == nil {
 		return result(engine.ErrNotRunning)
 	}
-	return result(provider.core.StartOrReload(C.GoString(config)))
+	return result(provider.core.StartTraced(cfg.Config, cfg.Book))
 }
 
 //export HPTunnelSnapshot
@@ -139,3 +149,18 @@ func HPTunnelStop() *C.char {
 func HPTunnelFree(value *C.char) { C.free(unsafe.Pointer(value)) }
 
 func main() {}
+
+func decodeControl(ptr *C.uint8_t, length C.int) (*api.TracedConfig, error) {
+	if ptr == nil || length <= 0 || length > (12<<20)+1024 {
+		return nil, errors.New("invalid message size")
+	}
+	return decodeProfile(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(length)))
+}
+func decodeProfile(data []byte) (*api.TracedConfig, error) {
+	v := new(api.TracedConfig)
+	opts := proto.UnmarshalOptions{DiscardUnknown: true, RecursionLimit: 10}
+	if opts.Unmarshal(data, v) != nil || v.Config == "" || len(v.Config) > 8<<20 || v.Book == nil || proto.Size(v.Book) > 4<<20 {
+		return nil, errors.New("invalid profile or rule index")
+	}
+	return v, nil
+}

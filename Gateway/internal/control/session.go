@@ -61,6 +61,8 @@ type datagram struct {
 type session struct {
 	plat        platform
 	link        link
+	portMAC     string
+	physical    atomic.Pointer[profile.Input]
 	lan         *lan.Server
 	persist     func(lan.State) error
 	ioMu        sync.Mutex
@@ -103,6 +105,25 @@ func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save f
 		return nil, errors.New("原租约与新网络设置冲突")
 	}
 	s := &session{plat: p, link: l, lan: server, persist: save, change: c, quitting: make(chan struct{}), incoming: make(chan datagram, 1024)}
+	if p.ports != nil {
+		// Recheck after opening vmnet, before any probe or restored lease
+		// can produce a frame. A USB adapter may have changed during open.
+		ports, scanErr := p.ports()
+		if scanErr != nil {
+			l.Close()
+			return nil, errors.New("无法检查本机网卡")
+		}
+		port, err := requirePort(c.Config, ports)
+		if err != nil {
+			l.Close()
+			return nil, err
+		}
+		s.portMAC = port.MAC
+		if err := s.protect(ports); err != nil {
+			l.Close()
+			return nil, err
+		}
+	}
 	// Probe the fixed VM address immediately, even before there are any clients.
 	if !s.handle(nil) {
 		s.stop()
@@ -351,7 +372,15 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 	for _, ips := range sources {
 		slices.SortFunc(ips, netip.Addr.Compare)
 	}
-	conf, book, err := profile.BuildTraced(c.Config, c.SingBox, profile.Input{DNS6: lan.DNS6(s.link.MAC()), MTU: s.link.MTU(), Sources: sources})
+	var input profile.Input
+	if physical := s.physical.Load(); physical != nil {
+		input = *physical
+	}
+	input.MTU, input.Sources = s.link.MTU(), sources
+	if c.Config.Ipv6 {
+		input.DNS6 = lan.DNS6(s.link.MAC())
+	}
+	conf, book, err := profile.BuildTraced(c.Config, c.SingBox, input)
 	if err != nil {
 		return err
 	}
@@ -424,6 +453,20 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 }
 
 func (s *session) configure(c *pb.Change, dhcp bool) error {
+	if s.plat.ports != nil {
+		ports, err := s.plat.ports()
+		if err != nil {
+			s.fail("无法检查本机网卡")
+			return errors.New("无法检查本机网卡")
+		}
+		if err := s.protect(ports); err != nil {
+			s.fail(err.Error())
+			return err
+		}
+		if err := rejectHostClient(c.Config, physicalHost(ports)); err != nil {
+			return err
+		}
+	}
 	network, err := parseSettings(c.Config, s.link.MAC(), dhcp)
 	if err != nil {
 		return err

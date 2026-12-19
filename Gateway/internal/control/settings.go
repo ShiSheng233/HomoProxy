@@ -10,7 +10,6 @@ import (
 
 	pb "dev.shisheng.homoproxy/gateway/api/control"
 	"dev.shisheng.homoproxy/gateway/internal/lan"
-	"dev.shisheng.homoproxy/gateway/internal/profile"
 	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
 )
 
@@ -61,8 +60,15 @@ func sameLink(a, b *pb.Settings) bool {
 }
 
 func requirePort(c *pb.Settings, ports []vmbridge.Interface) (vmbridge.Interface, error) {
+	return checkedPort(c, ports, physicalHost(ports))
+}
+
+func checkedPort(c *pb.Settings, ports []vmbridge.Interface, host lan.HostIdentity) (vmbridge.Interface, error) {
 	if c == nil {
 		return vmbridge.Interface{}, errors.New("请先配置家庭网关")
+	}
+	if err := rejectHostClient(c, host); err != nil {
+		return vmbridge.Interface{}, err
 	}
 	for _, p := range ports {
 		if p.Name != c.Port {
@@ -71,14 +77,14 @@ func requirePort(c *pb.Settings, ports []vmbridge.Interface) (vmbridge.Interface
 		if p.Kind != "ethernet" || !p.Up || !p.Running {
 			return p, errors.New("所选有线网口不可用")
 		}
+		if _, err := lan.ParseMAC(p.MAC); p.MAC != "" && err != nil {
+			return p, errors.New("无法识别本机网卡地址")
+		}
 		match := false
 		for _, address := range p.IPv4 {
 			ip, err := netip.ParsePrefix(address)
 			if err != nil {
 				continue
-			}
-			if ip.Addr().String() == c.Vm {
-				return p, errors.New("VM 地址已被 Mac 占用")
 			}
 			if ip.Addr().String() == c.Host && ip.Bits() == int(c.Prefix) {
 				match = true
@@ -90,10 +96,6 @@ func requirePort(c *pb.Settings, ports []vmbridge.Interface) (vmbridge.Interface
 		return p, nil
 	}
 	return vmbridge.Interface{}, errors.New("找不到指定的有线网口")
-}
-
-func localConfig(change *pb.Change) (string, error) {
-	return profile.Build(change.Config, change.SingBox, profile.Input{Local: true, MTU: 1500})
 }
 
 func sanitized(s string) string {

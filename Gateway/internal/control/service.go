@@ -30,6 +30,7 @@ type Server struct {
 	change            *pb.Change
 	live              *session
 	ports             []vmbridge.Interface
+	epoch             string
 	lastScan, retryAt time.Time
 	failure, observed string
 	closing           bool
@@ -85,20 +86,37 @@ func (s *Server) persist() error {
 	return nil
 }
 
-func (s *Server) scan(force bool) {
+func (s *Server) scan(force bool) error {
 	now := s.platform.now()
-	if !force && now.Sub(s.lastScan) < 8*time.Second {
-		return
+	if s.platform.ports == nil || !force && now.Sub(s.lastScan) < 8*time.Second {
+		return nil
 	}
-	s.ports, _ = s.platform.ports()
+	ports, err := s.platform.ports()
+	if err != nil {
+		ports = nil
+		err = errors.New("无法检查本机网卡")
+	}
+	s.ports = ports
+	s.epoch = linkEpoch(ports)
 	s.lastScan = now
+	if s.live != nil {
+		if err == nil {
+			err = s.live.protect(ports)
+		}
+		if err != nil {
+			s.live.fail(err.Error())
+		}
+	}
+	return err
 }
 
 func (s *Server) start() error {
+	if err := s.scan(true); err != nil {
+		return err
+	}
 	if s.live != nil {
 		return nil
 	}
-	s.scan(true)
 	c := s.change.Config
 	if _, err := requirePort(c, s.ports); err != nil {
 		return err
@@ -150,12 +168,12 @@ func (s *Server) maintain() {
 	}
 	now := s.platform.now()
 	if s.live != nil {
-		s.scan(false)
+		// Refresh the host's physical identities on the service clock,
+		// independently of UI polling and the idle inventory cache.
+		s.scan(true)
 		problem := ""
 		if failure := s.live.linkFailure.Load(); failure != nil {
 			problem = *failure
-		} else if _, err := requirePort(s.change.Config, s.ports); err != nil {
-			problem = err.Error()
 		}
 		st := s.live.lan.Status(now)
 		if st.VMConflict.Valid() {
@@ -250,6 +268,14 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	if s.live != nil && !sameLink(s.change.Config, cfg) {
 		return nil, bad("请先停止家庭服务，再更换网段或网关地址")
 	}
+	// Revalidate even identical drafts: physical addresses can move without
+	// a profile revision. Offline drafts are still allowed when a port is absent.
+	if err := s.scan(true); err != nil {
+		return nil, bad(err.Error())
+	}
+	if err := rejectHostClient(cfg, physicalHost(s.ports)); err != nil {
+		return nil, bad(err.Error())
+	}
 	if proto.Equal(s.change, change) {
 		return s.snapshot(), nil
 	}
@@ -260,11 +286,21 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	if _, err := parseSettings(cfg, mac, false); err != nil {
 		return nil, bad("网络地址或设备保留设置有误")
 	}
-	local, err := localConfig(change)
+	input := s.localInput(cfg)
+	local, err := profile.Build(cfg, change.SingBox, input)
 	if err != nil {
 		return nil, bad(sanitized(err.Error()))
 	}
-	gateway, err := profile.Build(cfg, change.SingBox, profile.Input{DNS6: lan.DNS6(mac), MTU: 1500})
+	input.Local = false
+	// Offline gateway validation needs a temporary ULA. A real session
+	// always compiles again using the address of the actual VM interface.
+	if cfg.Ipv6 {
+		input.DNS6 = lan.DNS6(mac)
+	}
+	if s.live != nil {
+		input.MTU = s.live.link.MTU()
+	}
+	gateway, err := profile.Build(cfg, change.SingBox, input)
 	if err != nil {
 		return nil, bad(sanitized(err.Error()))
 	}
@@ -282,6 +318,14 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	}
 	if ctx.Err() != nil {
 		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	if s.live == nil {
+		if err := s.scan(true); err != nil {
+			return nil, bad(err.Error())
+		}
+		if err := rejectHostClient(cfg, physicalHost(s.ports)); err != nil {
+			return nil, bad(err.Error())
+		}
 	}
 	old, oldChange := s.state, s.change
 	if !sameLink(oldChange.Config, cfg) {
@@ -320,6 +364,12 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 	}
 	if s.change.Config == nil {
 		return nil, bad("请先应用家庭设置")
+	}
+	if s.live != nil && a.Operation != pb.Action_START {
+		// A stop or pause must remain possible even if the port disappeared.
+		if err := s.scan(true); err != nil && a.Operation == pb.Action_ENABLE_DHCP {
+			return nil, bad(err.Error())
+		}
 	}
 	old := s.state
 	oldFailure := s.failure
@@ -421,11 +471,20 @@ func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettin
 		return nil, err
 	}
 	c := s.change.Config
-	s.scan(true)
-	if _, err := requirePort(c, s.ports); err != nil {
+	if err := s.scan(true); err != nil {
 		return nil, bad(err.Error())
 	}
-	raw, book, err := profile.BuildTraced(c, s.change.SingBox, profile.Input{Local: true, MTU: 1500})
+	port, err := requirePort(c, s.ports)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	input := s.localInput(c)
+	// The Mac tunnel is dual stack even when client IPv6 takeover is off.
+	excluded, err := localIPv6(port, input.DNS6)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	raw, book, err := profile.BuildTraced(c, s.change.SingBox, input)
 	if err != nil {
 		return nil, bad("无法生成本机配置")
 	}
@@ -433,7 +492,8 @@ func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettin
 	if err != nil {
 		return nil, bad("请检查本机地址")
 	}
-	return &pb.LocalSettings{Config: raw, Book: book, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(), Revision: s.change.Revision}, nil
+	return &pb.LocalSettings{Config: raw, Book: book, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(),
+		LanIpv6: excluded, Revision: s.change.Revision}, nil
 }
 
 func (s *Server) Inspect(ctx context.Context, _ *pb.Empty) (*pb.Status, error) {
@@ -466,7 +526,8 @@ func (s *Server) Watch(_ *pb.Empty, stream grpc.ServerStreamingServer[pb.Status]
 
 func (s *Server) snapshot() *pb.Status {
 	s.scan(false)
-	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DhcpEnabled: s.state.DHCP, Fault: s.failure}
+	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DhcpEnabled: s.state.DHCP,
+		Fault: s.failure, LinkEpoch: s.epoch}
 	if s.change.Config != nil {
 		r.Config = proto.CloneOf(s.change.Config)
 	}

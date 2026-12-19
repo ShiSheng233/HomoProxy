@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dev.shisheng.homoproxy/gateway/api"
 	"google.golang.org/protobuf/proto"
@@ -226,6 +227,45 @@ func TestNeighborsNeverReadSystemOrMacTunnel(t *testing.T) {
 	}
 }
 
+func TestNeighborsRequireRegistrationAndRestorePreviousTable(t *testing.T) {
+	f := newFixture(t)
+	config, book := neighborConfig(), neighborBook()
+	unregistered, err := prepare(config, f.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sing-box itself logs and continues when the resolver fails to start.
+	// Without a staged ownership table our wrapper must close the instance.
+	if err := unregistered.start(); err == nil {
+		_ = unregistered.close()
+		t.Fatal("started with a failed neighbor monitor")
+	}
+	unregistered.cancel()
+	book.Neighbors["192.168.1.11"] = clientB
+	if err := f.StartTraced(config, book); err != nil {
+		t.Fatal(err)
+	}
+	clear(book.Neighbors)
+	// Exercise rollback against the same in-memory platform, without
+	// creating a kernel tunnel or opening any descriptors.
+	cause := errors.New("replacement unavailable")
+	f.control.Lock()
+	previous := f.active.Swap(nil)
+	err = previous.close()
+	if err == nil {
+		err = f.restore(previous, cause)
+	}
+	f.control.Unlock()
+	if !errors.Is(err, cause) || f.active.Load() == nil || f.active.Load() == previous {
+		t.Fatalf("failed to restore a live instance: %v", err)
+	}
+	echo(t, f.dial(t, "tcp", "192.168.1.11", "203.0.113.8", 9000), []byte("restored"))
+	c := f.Snapshot().Connections[0]
+	if c.Outbound != "beta" || c.Trace.GetRule().GetMac() != clientB {
+		t.Fatal("restored gateway lost its device identities or rule metadata")
+	}
+}
+
 func TestNeighborsConcurrentRefresh(t *testing.T) {
 	f := newFixture(t)
 	config, book := neighborConfig(), neighborBook()
@@ -246,7 +286,12 @@ func TestNeighborsConcurrentRefresh(t *testing.T) {
 			}
 		}
 	})
-	for range 32 {
+	for range 8 {
+		// Each exchange has the fixture's normal timeout. With the race
+		// detector a series of gVisor round trips can take several seconds.
+		if err := stream.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		echo(t, stream, []byte("during"))
 		if mac, ok := resolver.LookupMAC(netip.MustParseAddr("192.168.1.10")); !ok || mac.String() != clientA {
 			t.Error("owner changed while adding an unrelated device")

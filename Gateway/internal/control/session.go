@@ -94,12 +94,15 @@ var errNeighborUpdate = errors.New("设备地址更新失败，已阻止新地�
 func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save func(lan.State) error) (*session, error) {
 	l, err := p.open(c.Config.Port)
 	if err != nil {
-		return nil, errors.New("无法创建 VM 网关，请检查权限和网口")
+		if errors.Is(err, vmbridge.ErrEnumeration) {
+			return nil, inventoryProblem(err)
+		}
+		return nil, errors.New(bridgeMessage(err, "无法创建 VM 网关，请检查网络设置后重试"))
 	}
 	cfg, err := parseSettings(c.Config, l.MAC(), enable)
 	if err != nil {
 		l.Close()
-		return nil, err
+		return nil, errors.New("网关或设备设置与虚拟网卡冲突，请检查配置")
 	}
 	server, err := lan.New(cfg, leases)
 	if err != nil {
@@ -113,7 +116,7 @@ func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save f
 		ports, scanErr := p.ports()
 		if scanErr != nil {
 			l.Close()
-			return nil, errors.New("无法检查本机网卡")
+			return nil, inventoryProblem(scanErr)
 		}
 		port, err := requirePort(c.Config, ports)
 		if err != nil {
@@ -129,6 +132,9 @@ func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save f
 	// Probe the fixed VM address immediately, even before there are any clients.
 	if !s.handle(nil) {
 		s.stop()
+		if issue := s.linkFailure.Load(); issue != nil {
+			return nil, errors.New(*issue)
+		}
 		return nil, errors.New("无法检查 VM 地址")
 	}
 	s.tasks.Add(3)
@@ -147,7 +153,7 @@ func (s *session) reader() {
 			select {
 			case <-s.quitting:
 			default:
-				s.fail("有线网口已断开")
+				s.fail(bridgeMessage(err, "有线网口已断开"))
 			}
 			return
 		}
@@ -212,7 +218,7 @@ func (s *session) emit(r lan.Result) bool {
 	if len(r.Frames) > 0 {
 		n, err := s.link.WriteBatch(r.Frames)
 		if err != nil || n != len(r.Frames) {
-			s.fail("网关发送失败")
+			s.fail(bridgeMessage(err, "网关发送失败"))
 			return false
 		}
 	}
@@ -467,8 +473,9 @@ func (s *session) configure(c *pb.Change, dhcp bool) error {
 	if s.plat.ports != nil {
 		ports, err := s.plat.ports()
 		if err != nil {
-			s.fail("无法检查本机网卡")
-			return errors.New("无法检查本机网卡")
+			issue := inventoryProblem(err)
+			s.fail(issue.Error())
+			return issue
 		}
 		if err := s.protect(ports); err != nil {
 			s.fail(err.Error())

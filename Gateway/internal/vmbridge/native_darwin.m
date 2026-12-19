@@ -28,13 +28,17 @@ int hp_list_bridges(hp_physical **items, size_t *count) {
         hp_physical *list = calloc(n, sizeof(*list));
         if (!list) return VMNET_MEM_FAILURE;
         CFArrayRef all = SCNetworkInterfaceCopyAll();
+        if (!all) {
+            free(list);
+            return HP_ENUMERATION_FAILED;
+        }
         for (size_t i = 0; i < n; i++) {
             const char *name = xpc_array_get_string(names, i);
             if (!name || !*name || strlen(name) >= sizeof(list[0].name)) continue;
             hp_physical *item = &list[(*count)++];
             strlcpy(item->name, name, sizeof(item->name));
             strlcpy(item->kind, "other", sizeof(item->kind));
-            for (CFIndex j = 0; all && j < CFArrayGetCount(all); j++) {
+            for (CFIndex j = 0; j < CFArrayGetCount(all); j++) {
                 SCNetworkInterfaceRef nic = CFArrayGetValueAtIndex(all, j);
                 CFStringRef bsd = SCNetworkInterfaceGetBSDName(nic);
                 char buf[IFNAMSIZ];
@@ -55,7 +59,7 @@ int hp_list_bridges(hp_physical **items, size_t *count) {
             }
             if (!*item->display_name) strlcpy(item->display_name, name, sizeof(item->display_name));
         }
-        if (all) CFRelease(all);
+        CFRelease(all);
         *items = list;
         return VMNET_SUCCESS;
     }

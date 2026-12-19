@@ -32,6 +32,7 @@ type Server struct {
 	ports             []vmbridge.Interface
 	epoch             string
 	lastScan, retryAt time.Time
+	scanFault         string
 	failure, observed string
 	closing           bool
 }
@@ -88,13 +89,19 @@ func (s *Server) persist() error {
 
 func (s *Server) scan(force bool) error {
 	now := s.platform.now()
-	if s.platform.ports == nil || !force && now.Sub(s.lastScan) < 8*time.Second {
+	ttl := 8 * time.Second
+	if s.scanFault != "" {
+		ttl = time.Second
+	}
+	if s.platform.ports == nil || !force && !s.lastScan.IsZero() && now.Sub(s.lastScan) < ttl {
 		return nil
 	}
 	ports, err := s.platform.ports()
+	s.scanFault = ""
 	if err != nil {
 		ports = nil
-		err = errors.New("无法检查本机网卡")
+		err = inventoryProblem(err)
+		s.scanFault = err.Error()
 	}
 	s.ports = ports
 	s.epoch = linkEpoch(ports)
@@ -199,14 +206,14 @@ func (s *Server) maintain() {
 	}
 	if s.live == nil && s.state.Enabled && !now.Before(s.retryAt) {
 		if err := s.start(); err != nil {
-			s.failure = err.Error()
+			s.noteStartError(err)
 			s.retryAt = now.Add(15 * time.Second)
 		}
 	}
 	if s.state.Owner == 0 {
 		return
 	}
-	fault := s.failure
+	fault := s.currentFailure()
 	if s.live != nil {
 		if reason := health(s.live.lan.Status(now), s.state.DHCP); reason != "" {
 			fault = reason
@@ -386,10 +393,10 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 	switch a.Operation {
 	case pb.Action_START:
 		if err := s.start(); err != nil {
-			s.failure = err.Error()
-			s.record("warning", "网关", s.failure)
+			s.noteStartError(err)
+			s.record("warning", "网关", err.Error())
 			_ = s.persist()
-			return nil, bad(s.failure)
+			return nil, bad(err.Error())
 		}
 		s.state.Enabled = true
 	case pb.Action_STOP:
@@ -537,7 +544,7 @@ func (s *Server) Watch(_ *pb.Empty, stream grpc.ServerStreamingServer[pb.Status]
 func (s *Server) snapshot() *pb.Status {
 	s.scan(false)
 	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DesiredRunning: s.state.Enabled, DhcpEnabled: s.state.DHCP,
-		Fault: s.failure, LinkEpoch: s.epoch}
+		Fault: s.currentFailure(), LinkEpoch: s.epoch}
 	if s.change.Config != nil {
 		r.Config = proto.CloneOf(s.change.Config)
 	}

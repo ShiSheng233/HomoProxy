@@ -54,7 +54,7 @@ func TestSelectionAndIdentity(t *testing.T) {
 		{Name: "en5", Up: true, Running: false},
 	}
 	for _, name := range []string{"", "en", "EN3", "en3\x00en7", "en5", "en6"} {
-		if _, err := selectInterface(name, ports); err == nil {
+		if _, err := selectInterface(name, ports); !errors.Is(err, ErrInterfaceUnavailable) {
 			t.Fatalf("unexpected fallback from %q", name)
 		}
 	}

@@ -24,14 +24,30 @@ func Interfaces() ([]Interface, error) {
 	var list *C.hp_physical
 	var count C.size_t
 	if err := statusError("list interfaces", C.hp_list_bridges(&list, &count)); err != nil {
-		return nil, err
+		if err == ErrEnumeration {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrEnumeration, err)
 	}
 	defer C.free(unsafe.Pointer(list))
 	interfaces := make([]Interface, 0, int(count))
+	if count == 0 {
+		return interfaces, nil
+	}
+	// Read a single OS snapshot. A missing entry can mean the adapter was
+	// unplugged. A failed lookup of the whole inventory is never an empty LAN.
+	nics, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrEnumeration, err)
+	}
+	byName := make(map[string]net.Interface, len(nics))
+	for _, nic := range nics {
+		byName[nic.Name] = nic
+	}
 	for _, item := range unsafe.Slice(list, int(count)) {
 		name := C.GoString(&item.name[0])
-		nic, err := net.InterfaceByName(name)
-		if err != nil || len(nic.HardwareAddr) != 6 || nic.Flags&net.FlagLoopback != 0 {
+		nic, exists := byName[name]
+		if !exists || len(nic.HardwareAddr) != 6 || nic.Flags&net.FlagLoopback != 0 {
 			continue // the adapter may have disappeared since taking the snapshot
 		}
 		info := Interface{
@@ -42,7 +58,7 @@ func Interfaces() ([]Interface, error) {
 		}
 		addresses, err := nic.Addrs()
 		if err != nil {
-			return nil, fmt.Errorf("vmnet: read addresses of %s: %w", name, err)
+			return nil, fmt.Errorf("%w: %w", ErrEnumeration, err)
 		}
 		for _, addr := range addresses {
 			if ip, ok := addr.(*net.IPNet); ok {
@@ -66,7 +82,7 @@ func openNative(name string, id [16]byte) (linkIO, linkInfo, error) {
 	defer C.free(unsafe.Pointer(device))
 	var c C.hp_link
 	status := C.hp_open_bridge(device, (*C.uint8_t)(&id[0]), &c)
-	if err := statusError("open "+name, status); err != nil {
+	if err := statusError("open bridge", status); err != nil {
 		return nil, linkInfo{}, err
 	}
 	return &nativeLink{owner: c.owner}, linkInfo{
@@ -93,8 +109,8 @@ func (l *nativeLink) stop() error {
 	return statusError("stop", status)
 }
 
-// vmnet's return codes are not errno values. Keep the native code in
-// diagnostics, and expose permission and timeout failures via errors.Is.
+// vmnet's return codes are not errno values. Keep caller-visible categories
+// independent from the textual SDK diagnostics and numeric return codes.
 func statusError(action string, status C.int) error {
 	switch status {
 	case 1000: // VMNET_SUCCESS
@@ -103,20 +119,23 @@ func statusError(action string, status C.int) error {
 		return net.ErrClosed
 	case C.HP_TIMEOUT:
 		return fmt.Errorf("vmnet: %s: %w", action, os.ErrDeadlineExceeded)
+	case C.HP_ENUMERATION_FAILED:
+		return ErrEnumeration
+	case 1004: // VMNET_SETUP_INCOMPLETE
+		return ErrNotReady
 	case 1005, 1010: // VMNET_INVALID_ACCESS, VMNET_NOT_AUTHORIZED
 		return fmt.Errorf("vmnet: %s (%d): %w, check the approved gateway service or VM networking entitlement", action, status, os.ErrPermission)
+	case 1009: // VMNET_SHARING_SERVICE_BUSY
+		return ErrSharingBusy
 	}
 	message := map[C.int]string{
-		C.HP_ENUMERATION_FAILED: "cannot obtain eligible physical interfaces",
-		C.HP_MALFORMED:          "invalid response from vmnet",
-		1001:                    "operation failed",
-		1002:                    "out of memory",
-		1003:                    "invalid bridge or frame parameters",
-		1004:                    "interface is not ready",
-		1006:                    "frame exceeds interface limit",
-		1007:                    "kernel packet buffers exhausted",
-		1008:                    "packet batch exceeds interface limit",
-		1009:                    "network sharing is busy, check Internet Sharing or another virtual bridge",
+		C.HP_MALFORMED: "invalid response from vmnet",
+		1001:           "operation failed",
+		1002:           "out of memory",
+		1003:           "invalid bridge or frame parameters",
+		1006:           "frame exceeds interface limit",
+		1007:           "kernel packet buffers exhausted",
+		1008:           "packet batch exceeds interface limit",
 	}[status]
 	if message == "" {
 		message = "unknown error"

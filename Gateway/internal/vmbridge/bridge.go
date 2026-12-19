@@ -20,6 +20,15 @@ const (
 	maxBatchBytes  = 256 * 1024 // vmnet's aggregate limit per call
 )
 
+// Stable categories for the controller. Raw SDK and OS diagnostics are not
+// suitable for display in management responses or durable event history.
+var (
+	ErrInterfaceUnavailable = errors.New("vmnet: physical interface unavailable")
+	ErrNotReady             = errors.New("vmnet: interface setup incomplete")
+	ErrSharingBusy          = errors.New("vmnet: conflicting sharing service")
+	ErrEnumeration          = errors.New("vmnet: cannot enumerate bridgeable interfaces")
+)
+
 // Interface describes a physical interface that vmnet reports as bridgeable.
 // Addresses include their CIDR prefix lengths. MAC belongs to the host, not
 // to the virtual gateway. Kind is ethernet, wifi, or other.
@@ -39,7 +48,7 @@ type Interface struct {
 // interface: that could expose the DHCP server on a different LAN.
 func Open(ifname string) (*Bridge, error) {
 	if ifname == "" || len(ifname) >= 16 || strings.IndexByte(ifname, 0) >= 0 {
-		return nil, errors.New("vmnet: invalid physical interface name")
+		return nil, ErrInterfaceUnavailable
 	}
 	interfaces, err := Interfaces()
 	if err != nil {
@@ -62,11 +71,11 @@ func selectInterface(ifname string, interfaces []Interface) (Interface, error) {
 			continue
 		}
 		if !iface.Up || !iface.Running {
-			return Interface{}, fmt.Errorf("vmnet: interface %s is down", ifname)
+			return Interface{}, ErrInterfaceUnavailable
 		}
 		return iface, nil
 	}
-	return Interface{}, fmt.Errorf("vmnet: %q is not available for bridging", ifname)
+	return Interface{}, ErrInterfaceUnavailable
 }
 
 // A persistent virtual NIC identifier helps vmnet recognise the same gateway

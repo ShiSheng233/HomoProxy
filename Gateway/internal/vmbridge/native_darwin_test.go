@@ -19,7 +19,9 @@ func TestVMNetErrors(t *testing.T) {
 		!errors.Is(statusError("test", 1005), os.ErrPermission) ||
 		!errors.Is(statusError("test", -2), net.ErrClosed) ||
 		!errors.Is(statusError("test", -1), os.ErrDeadlineExceeded) ||
-		statusError("test", 1009) == nil {
+		!errors.Is(statusError("test", -4), ErrEnumeration) ||
+		!errors.Is(statusError("test", 1004), ErrNotReady) ||
+		!errors.Is(statusError("test", 1009), ErrSharingBusy) {
 		t.Fatal("incorrect vmnet status mapping")
 	}
 }

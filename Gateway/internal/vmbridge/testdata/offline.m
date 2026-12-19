@@ -8,7 +8,8 @@
 #include <sys/uio.h>
 
 #define HP_VMNET_TIMEOUT (500 * NSEC_PER_MSEC)
-#define SCNetworkInterfaceCopyAll() ((CFArrayRef)NULL)
+static bool no_inventory;
+#define SCNetworkInterfaceCopyAll() (no_inventory ? NULL : CFArrayCreate(NULL, NULL, 0, NULL))
 #include "../native_darwin.m"
 
 #define KEY(name) const char *const name = #name
@@ -22,7 +23,7 @@ KEY(vmnet_max_packet_size_key);
 KEY(vmnet_read_max_packets_key);
 KEY(vmnet_write_max_packets_key);
 
-static enum { working, denied, late, bad_mac, no_events, busy } mode;
+static enum { working, denied, late, bad_mac, no_events, busy, conflict, bad_list, empty_list } mode;
 static dispatch_semaphore_t reading, stopped;
 static vmnet_interface_event_callback_t notify;
 static dispatch_block_t delayed;
@@ -32,7 +33,9 @@ static uint8_t identity[16] = {1, 2, 3};
 static uint8_t object;
 
 xpc_object_t vmnet_copy_shared_interface_list(void) {
+    if (mode == bad_list) return xpc_dictionary_create_empty();
     xpc_object_t list = xpc_array_create_empty();
+    if (mode == empty_list) return list;
     xpc_array_set_string(list, XPC_ARRAY_APPEND, "offline");
     xpc_array_set_string(list, XPC_ARRAY_APPEND, "name-too-long-for-ifnamesiz");
     return list;
@@ -52,6 +55,7 @@ interface_ref vmnet_start_interface(xpc_object_t d, dispatch_queue_t q,
     xpc_dictionary_set_uint64(p, vmnet_read_max_packets_key, 2);
     xpc_dictionary_set_uint64(p, vmnet_write_max_packets_key, 3);
     vmnet_return_t status = mode == denied ? VMNET_NOT_AUTHORIZED : VMNET_SUCCESS;
+    if (mode == conflict) status = VMNET_SHARING_SERVICE_BUSY;
     dispatch_block_t complete = ^{ dispatch_async(q, ^{ done(status, p); }); };
     if (mode == late) delayed = complete;
     else complete();
@@ -110,11 +114,21 @@ int main(void) {
         stopped = dispatch_semaphore_create(0);
         hp_physical *ports;
         size_t n;
+        mode = bad_list;
+        assert(hp_list_bridges(&ports, &n) == HP_ENUMERATION_FAILED && !ports && n == 0);
+        mode = empty_list;
+        assert(hp_list_bridges(&ports, &n) == VMNET_SUCCESS && !ports && n == 0);
+        mode = working;
+        no_inventory = true;
+        assert(hp_list_bridges(&ports, &n) == HP_ENUMERATION_FAILED && !ports && n == 0);
+        no_inventory = false;
         assert(hp_list_bridges(&ports, &n) == VMNET_SUCCESS && n == 1);
         assert(!strcmp(ports[0].name, "offline") && !strcmp(ports[0].display_name, "offline"));
         free(ports);
 
         hp_link l = {0};
+        mode = conflict;
+        assert(hp_open_bridge("offline", identity, &l) == VMNET_SHARING_SERVICE_BUSY && !l.owner);
         mode = denied;
         assert(hp_open_bridge("offline", identity, &l) == VMNET_NOT_AUTHORIZED && !l.owner);
         mode = bad_mac;

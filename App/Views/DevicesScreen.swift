@@ -91,10 +91,11 @@ import AppKit
         let fixed = UI.field(original.fixed,placeholder:"自动分配")
         let managed = NSButton(checkboxWithTitle:"使用 VM 网关",target:nil,action:nil)
         managed.state = original.managed ? .on : .off
-        let icons = ["desktopcomputer","laptopcomputer","iphone","ipad","appletv","tv","gamecontroller","printer","hifispeaker","lightbulb","server.rack"]
+        let icons: [String] = ["desktopcomputer","laptopcomputer","iphone","ipad","appletv","tv","gamecontroller","printer","hifispeaker","lightbulb","server.rack"]
+        let names: [String] = ["电脑","笔记本","手机","平板","Apple TV","电视","游戏机","打印机","音箱","家居","服务器"]
         let picker = NSPopUpButton()
-        for (i,symbol) in icons.enumerated() {
-            picker.addItem(withTitle:["电脑","笔记本","手机","平板","Apple TV","电视","游戏机","打印机","音箱","家居","服务器"][i])
+        for (name,symbol) in zip(names,icons) {
+            picker.addItem(withTitle:name)
             picker.lastItem?.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)
         }
         picker.selectItem(at:icons.firstIndex(of:original.icon) ?? 0)

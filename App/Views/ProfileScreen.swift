@@ -177,7 +177,7 @@ import UniformTypeIdentifiers
             choice.toolTip = item; scope.menu?.addItem(choice)
         }
         scope.selectItem(at:scopes.firstIndex(of:original.mac) ?? 0)
-        let kinds = ["domain","domain_suffix","ip_cidr"]
+        let kinds: [String] = ["domain","domain_suffix","ip_cidr"]
         type.addItems(withTitles:["完整域名","域名后缀","IP 网段"])
         type.selectItem(at:kinds.firstIndex(of:original.kind) ?? 1)
         let field = UI.field(original.value,placeholder:"example.com")

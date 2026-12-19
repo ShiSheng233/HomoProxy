@@ -72,12 +72,13 @@ import AppKit
     override func loadView() {
         super.loadView()
         let identity = UI.row([badge, status, UI.spacer(), setup])
-        let nodes = UI.row(["Mac mini","VM 网关","主路由器"].enumerated().map { i, label in
+        let labels: [String] = ["Mac mini","VM 网关","主路由器"]
+        let nodes = UI.row(labels.enumerated().map { i, label in
             let icon = UI.symbol(["macmini","point.3.connected.trianglepath.dotted","wifi.router"][i], size: 20)
             return UI.column([UI.row([icon,UI.text(label,12,.medium,.secondaryLabelColor)]),addresses[i]],spacing:7,fill:false)
         })
         nodes.distribution = .fillEqually
-        let titles = ["下载","上传","连接"]
+        let titles: [String] = ["下载","上传","连接"]
         let stats = UI.row(titles.enumerated().map { i, name in
             let tint = [NSColor.systemTeal,.systemIndigo,.secondaryLabelColor][i]
             let icon = UI.symbol(["arrow.down","arrow.up","arrow.left.arrow.right"][i],size:12,tint:tint)
@@ -90,7 +91,8 @@ import AppKit
         empty.centerYAnchor.constraint(equalTo:graph.centerYAnchor).isActive = true
         let summary = UI.card([identity, nodes, issue])
         let activity = UI.card([UI.row([UI.title("网关流量"), UI.spacer(),ActionButton("查看连接") { [weak self] in self?.navigate(.connections) }]), stats, graph])
-        let links = ["家庭设备","DHCP","IPv6","Mac 本机代理"].enumerated().map { i, key -> NSView in
+        let keys: [String] = ["家庭设备","DHCP","IPv6","Mac 本机代理"]
+        let links = keys.enumerated().map { i, key -> NSView in
             let symbol = ["laptopcomputer.and.iphone","rectangle.connected.to.line.below","globe","lock.shield"][i]
             var items: [NSView] = [UI.symbol(symbol).fixedWidth(22),UI.text(key),UI.spacer(),serviceStates[i]]
             if i == 3 { items.append(local) }
@@ -115,7 +117,7 @@ import AppKit
         if live && model.isPreview { graph.populatePreview() }
         #endif
         empty.isHidden = live && (t.downloadBytes > 0 || t.uploadBytes > 0)
-        let statuses = ["已选择 \(model.devices.filter { model.settings.devices[$0.mac]?.managed == true }.count) / \(model.devices.count)",
+        let statuses: [String] = ["已选择 \(model.devices.filter { model.settings.devices[$0.mac]?.managed == true }.count) / \(model.devices.count)",
                         model.dhcpName,!cfg.ipv6 ? "已关闭" : s.ipv6Ready && model.running ? "已就绪" : "未就绪",model.tunnel.title]
         for (i,value) in statuses.enumerated() { serviceStates[i].stringValue = value }
         local.title = model.tunnel.connected ? "停止" : "启动"

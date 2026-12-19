@@ -62,6 +62,9 @@ targets:
     settings:
       configs:
         Debug:
+          # Xcode inserts SwiftUI.__designTime* imports into AppKit preview thunks
+          # after scanning the source dependencies. Allow those imports in Debug.
+          SWIFT_ENABLE_EXPLICIT_MODULES: NO
           CODE_SIGN_ENTITLEMENTS: Configs/App.Debug.entitlements
           CODE_SIGN_IDENTITY: Apple Development
           CODE_SIGN_STYLE: Automatic

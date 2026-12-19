@@ -136,6 +136,15 @@ func prepare(config string, owner *Engine) (*instance, error) {
 	}
 	next := &instance{core: core, platform: p, cancel: cancel, config: config}
 	if owner != nil {
+		if core.Router().NeedFindNeighbor() {
+			// UDP DNS interception can skip sing-box's neighbor lookup. The
+			// compiler expands DNS ownership predicates to source CIDRs.
+			if owner.local || needsNeighborDNS(opts.DNS.Rules) {
+				_ = next.close()
+				return nil, errors.New("device lookup requires gateway routing rules")
+			}
+			p.neighbors.prefixes = opts.Inbounds[0].Options.(*option.TunInboundOptions).Address
+		}
 		// Passing PlatformLogWriter into box.New also enables the on-disk
 		// cache. Attach after construction to keep diagnostics in memory.
 		core.LogFactory().AttachPlatformWriter(&next.diagnostics)
@@ -216,6 +225,19 @@ func redirectsPort(value any, name string) bool {
 		d.Inet6BindAddress != nil || d.NetNs != "" || d.NetworkStrategy != nil || d.TCPMultiPath
 }
 
+func (s *instance) start() error {
+	// box.Start closes its own resources on failure, but a failed neighbor
+	// resolver is normally just logged. Never route with missing identities.
+	if err := s.core.Start(); err != nil {
+		return err
+	}
+	if s.core.Router().NeedFindNeighbor() && s.core.Router().NeighborResolver() == nil {
+		_ = s.close()
+		return errors.New("gateway device lookup unavailable")
+	}
+	return nil
+}
+
 func (s *instance) close() error {
 	if s.platform.lan != nil {
 		s.platform.lan.retire()
@@ -245,7 +267,7 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 	if old != nil && old.config == config {
 		// The source order can change even when the compiled rules are
 		// identical, e.g. if a device-specific exception became inactive.
-		if err := old.routes.setBook(book); err != nil {
+		if err := old.setBook(book, old); err != nil {
 			return e.fail(err)
 		}
 		e.fault.Store(nil)
@@ -255,7 +277,7 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 	if err != nil {
 		return e.fail(err)
 	}
-	if err := next.routes.setBook(book); err != nil {
+	if err := next.setBook(book, old); err != nil {
 		_ = next.close()
 		return e.fail(err)
 	}
@@ -273,6 +295,7 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 				return err
 			}
 			old.routes.book = next.routes.book
+			old.platform.neighbors.publish(next.platform.neighbors.current.Load())
 			old.config = config
 			return nil
 		}
@@ -284,8 +307,7 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 			return e.restore(old, fmt.Errorf("close old tunnel: %w", err))
 		}
 	}
-	// box.Start closes its own resources on failure.
-	if err := next.core.Start(); err != nil {
+	if err := next.start(); err != nil {
 		next.cancel()
 		err = fmt.Errorf("start sing-box: %w", err)
 		if old != nil && e.socket != nil {
@@ -309,7 +331,8 @@ func (e *Engine) restore(previous *instance, cause error) error {
 	old, err := prepare(previous.config, e)
 	if err == nil {
 		old.routes.book = previous.routes.book
-		err = old.core.Start()
+		old.platform.neighbors.publish(previous.platform.neighbors.current.Load())
+		err = old.start()
 		if err == nil {
 			e.active.Store(old)
 			return e.fail(cause)

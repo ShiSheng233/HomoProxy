@@ -24,6 +24,7 @@ type memoryTun struct {
 	owner     *Engine
 	link      *packetLink
 	broadcast netip.Addr
+	neighbors *neighborMonitor
 	ingress   sync.Mutex
 	egress    sync.RWMutex
 	closed    bool
@@ -99,6 +100,11 @@ func (d *memoryTun) inject(data []byte) error {
 	defer d.ingress.Unlock()
 	if d.closed {
 		return net.ErrClosed
+	}
+	// sing-box can infer a MAC from an unknown IPv6 EUI-64 address. Only
+	// Ethernet owners confirmed by the gateway may reach its resolver.
+	if d.neighbors != nil && !d.neighbors.known(src) {
+		return ErrInvalidPacket
 	}
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(data)})
 	defer pkt.DecRef()

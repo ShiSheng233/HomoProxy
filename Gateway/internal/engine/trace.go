@@ -40,7 +40,15 @@ func isRulePointer(rule adapter.Rule) bool {
 	return v.Kind() == reflect.Pointer && !v.IsNil()
 }
 
-func (t *routeTracker) setBook(book *api.RouteBook) error {
+func (s *instance) setBook(book *api.RouteBook, previous *instance) error {
+	table, err := s.platform.neighbors.validate(book)
+	if err != nil {
+		return err
+	}
+	if previous != nil && !table.extends(previous.platform.neighbors.current.Load()) {
+		return errors.New("removing or reassigning a device address requires a new worker")
+	}
+	t := s.routes
 	var frozen *api.RouteBook
 	if book != nil {
 		if len(book.Rules) != t.count {
@@ -53,6 +61,7 @@ func (t *routeTracker) setBook(book *api.RouteBook) error {
 	}
 	t.mu.Lock()
 	t.book = frozen
+	s.platform.neighbors.publish(table)
 	t.mu.Unlock()
 	return nil
 }

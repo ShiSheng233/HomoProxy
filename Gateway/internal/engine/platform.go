@@ -17,9 +17,10 @@ var _ adapter.PlatformInterface = (*platform)(nil)
 // The packet source and egress monitor are externally managed. Keep the
 // core's Darwin dialers, which honor route.default_interface for TCP and UDP.
 type platform struct {
-	owner   *Engine
-	lan     *memoryTun
-	monitor *portMonitor
+	owner     *Engine
+	lan       *memoryTun
+	monitor   *portMonitor
+	neighbors neighborMonitor
 }
 
 func (p *platform) Initialize(manager adapter.NetworkManager) error {
@@ -52,6 +53,9 @@ func (p *platform) OpenInterface(opts *tun.Options, _ option.TunPlatformOptions)
 		opts.Name = "homoproxy-ne"
 	}
 	p.lan = newMemoryTun(opts, p.owner)
+	if p.neighbors.prefixes != nil {
+		p.lan.neighbors = &p.neighbors
+	}
 	return p.lan, nil
 }
 
@@ -82,16 +86,11 @@ func (*platform) UsePlatformConnectionOwnerFinder() bool          { return false
 func (*platform) FindConnectionOwner(*adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
 	return nil, errors.ErrUnsupported
 }
-func (*platform) UsePlatformNeighborResolver() bool { return false }
-func (*platform) StartNeighborMonitor(adapter.NeighborUpdateListener) error {
-	return errors.ErrUnsupported
-}
-func (*platform) CloseNeighborMonitor(adapter.NeighborUpdateListener) error { return nil }
-func (*platform) UsePlatformNotification() bool                             { return false }
-func (*platform) SendNotification(*adapter.Notification) error              { return errors.ErrUnsupported }
-func (*platform) CancelNotification(string, int32) error                    { return errors.ErrUnsupported }
-func (*platform) UsePlatformShell() bool                                    { return false }
-func (*platform) CheckPlatformShell() error                                 { return errors.ErrUnsupported }
+func (*platform) UsePlatformNotification() bool                { return false }
+func (*platform) SendNotification(*adapter.Notification) error { return errors.ErrUnsupported }
+func (*platform) CancelNotification(string, int32) error       { return errors.ErrUnsupported }
+func (*platform) UsePlatformShell() bool                       { return false }
+func (*platform) CheckPlatformShell() error                    { return errors.ErrUnsupported }
 func (*platform) OpenShellSession(*adapter.PlatformUser, string, []string, string, int32, int32) (adapter.ShellSession, error) {
 	return nil, errors.ErrUnsupported
 }

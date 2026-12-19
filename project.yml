@@ -75,6 +75,7 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: "$(HOMOPROXY_APP_DISTRIBUTION_PROFILE)"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_FILE: Configs/Info.plist
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
     postBuildScripts:

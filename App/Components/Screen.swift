@@ -4,6 +4,8 @@ import AppKit
     let model: HomeViewModel
     let navigate: (Page) -> Void
     let scroll = NSScrollView()
+    var usesWindowCanvas = false
+    var titleActions: [NSButton] = []
     private let document = Flipped()
     private var mainStack: NSStackView?
     final class Flipped: NSView { override var isFlipped: Bool { true } }
@@ -14,7 +16,20 @@ import AppKit
     }
     required init?(coder: NSCoder) { nil }
     override func loadView() {
-        view = NSView()
+        let tab: Page
+        switch self {
+        case is OverviewScreen: tab = .overview
+        case is DevicesScreen: tab = .devices
+        case is GatewayScreen: tab = .gateway
+        case is ConnectionsScreen: tab = .connections
+        case is RulesScreen: tab = .rules
+        case is LogScreen: tab = .logs
+        default: tab = .profile
+        }
+        view = usesWindowCanvas ? NSView() : AmbientCanvas(page:tab)
+        view.wantsLayer = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = true

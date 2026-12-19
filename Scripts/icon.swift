@@ -20,10 +20,10 @@ for size in [16, 32, 128, 256, 512] {
         c.scaleBy(x: CGFloat(side) / 1024, y: CGFloat(side) / 1024)
         let base = NSBezierPath(roundedRect: NSRect(x: 90, y: 90, width: 844, height: 844), xRadius: 202, yRadius: 202)
         c.setShadow(offset: CGSize(width: 0, height: -15), blur: 26, color: NSColor.black.withAlphaComponent(0.23).cgColor)
-        rgb(27,54,109).setFill()
+        rgb(119,47,35).setFill()
         base.fill()
         c.setShadow(offset: .zero, blur: 0, color: nil)
-        NSGradient(colors: [rgb(73,203,211), rgb(14,117,162), rgb(19,46,97)])!.draw(in: base, angle: -73)
+        NSGradient(colors: [rgb(255,192,85), rgb(219,90,40), rgb(104,41,59)])!.draw(in: base, angle: -73)
         NSColor.white.withAlphaComponent(0.35).setStroke()
         base.lineWidth = 5
         base.stroke()
@@ -41,7 +41,7 @@ for size in [16, 32, 128, 256, 512] {
         for (x,y) in [(306.0,700.0), (718.0,324.0)] {
             NSColor.white.setFill()
             NSBezierPath(ovalIn: NSRect(x: x-104,y:y-104,width:208,height:208)).fill()
-            rgb(5,115,153).setFill()
+            rgb(173,63,34).setFill()
             NSBezierPath(ovalIn: NSRect(x:x-47,y:y-47,width:94,height:94)).fill()
         }
         NSGraphicsContext.restoreGraphicsState()

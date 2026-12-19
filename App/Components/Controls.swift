@@ -21,7 +21,7 @@ import AppKit
         if let width { f.fixedWidth(width) }
         return f
     }
-    static func symbol(_ name: String, size: CGFloat = 16, tint: NSColor = .controlAccentColor) -> NSImageView {
+    static func symbol(_ name: String, size: CGFloat = 16, tint: NSColor = .secondaryLabelColor) -> NSImageView {
         let view = NSImageView()
         view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
         view.symbolConfiguration = .init(pointSize: size, weight: .medium)
@@ -31,6 +31,7 @@ import AppKit
     static func row(_ views: [NSView], spacing: CGFloat = 10) -> NSStackView {
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
+        stack.distribution = .fill
         stack.alignment = .centerY
         stack.spacing = spacing
         stack.detachesHiddenViews = true
@@ -38,6 +39,7 @@ import AppKit
     }
     static func column(_ views: [NSView], spacing: CGFloat = 12, fill: Bool = true) -> NSStackView {
         let stack = NSStackView()
+        stack.distribution = .fill
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = spacing
         for view in views {
             stack.addArrangedSubview(view)
@@ -69,13 +71,11 @@ import AppKit
         return grid
     }
     static func card(_ views: [NSView], padding: CGFloat = 18) -> Surface {
-        let box = Surface()
-        box.addPinned(column(views), inset: padding)
-        return box
+        Surface(content: column(views), padding: padding)
     }
     static func link(_ name: String, _ title: String, _ value: String, active: Bool? = nil) -> NSStackView {
         var items: [NSView] = [symbol(name).fixedWidth(22), text(title), spacer()]
-        if let active { items.append(symbol("circle.fill", size: 8, tint: active ? .systemGreen : .tertiaryLabelColor)) }
+        if let active { items.append(symbol("circle.fill", size: 8, tint: active ? .hpActive : .tertiaryLabelColor)) }
         items.append(text(value, 13, .medium, .secondaryLabelColor, mono: true))
         return row(items)
     }
@@ -126,9 +126,10 @@ import AppKit
         bezelStyle = .rounded
         if let symbol {
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            imagePosition = .imageLeading
+            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            alignment = .center
         }
-        if primary { bezelColor = .controlAccentColor }
+        if primary { bezelColor = .hpAccent }
         target = self; action = #selector(activate)
         setContentHuggingPriority(.required, for: .horizontal)
     }
@@ -136,20 +137,45 @@ import AppKit
     required init?(coder: NSCoder) { nil }
 }
 
-@MainActor class Surface: NSView {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+/// Let AppKit own refraction and accessibility. The content surface retains
+/// legibility when the system uses reduced transparency or an offscreen pass.
+@MainActor final class Surface: NSView {
+    private let material = NSGlassEffectView()
+    private let panel = NSView()
+    init(content: NSView, padding: CGFloat) {
+        super.init(frame:.zero)
         wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.7
+        material.style = .clear
+        material.cornerRadius = 20
+        material.contentView = panel
+        panel.wantsLayer = true
+        panel.layer?.cornerRadius = 20
+        panel.layer?.cornerCurve = .continuous
+        panel.layer?.borderWidth = 0.65
+        addPinned(material)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: material.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: material.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: material.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: material.bottomAnchor)
+        ])
+        panel.addPinned(content,inset:padding)
         updateLayer()
     }
     required init?(coder: NSCoder) { nil }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.8).cgColor
-        layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.54).cgColor
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
+        let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let color = dark ? NSColor(srgbRed:0.18,green:0.19,blue:0.23,alpha:opaque ? 1 : 0.56)
+                         : NSColor.white.withAlphaComponent(opaque ? 1 : 0.58)
+        panel.layer?.backgroundColor = color.cgColor
+        panel.layer?.borderColor = NSColor.white.withAlphaComponent(dark ? 0.15 : 0.87).cgColor
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOffset = CGSize(width:0,height:-3)
+        layer?.shadowOpacity = dark ? 0.13 : 0.055
+        layer?.shadowRadius = 7
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 }
@@ -184,5 +210,5 @@ func formatBytes(_ number: Int64) -> String {
 }
 func formatTime(_ unix: Int64) -> String {
     guard unix > 0 else { return "—" }
-    return Date(timeIntervalSince1970: TimeInterval(unix)).formatted(date: .abbreviated, time: .shortened)
+    return Date(timeIntervalSince1970: TimeInterval(unix)).formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN")))
 }

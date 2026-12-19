@@ -249,21 +249,40 @@ func (s *Server) ReturnTo(ip []byte, expected MAC, now time.Time) []byte {
 	default:
 		return nil
 	}
+	m, ok := s.routedOwner(dst, expected, now)
+	if !ok {
+		return nil
+	}
+	return ethernet(s.cfg.MAC, m, kind, ip)
+}
+
+// Owns verifies that a queued IP packet still belongs to this selected host.
+// Like ReturnTo it enforces lease and neighbor expiry, not just current policy.
+func (s *Server) Owns(ip netip.Addr, mac MAC, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.bound || s.stopped || !mac.Valid() || (ip.Is6() && !s.ipv6Ready) {
+		return false
+	}
+	_, ok := s.routedOwner(ip, mac, now)
+	return ok
+}
+func (s *Server) routedOwner(dst netip.Addr, expected MAC, now time.Time) (MAC, bool) {
 	n, ok := s.neighbors[dst]
 	if !ok || !n.routed || !now.Before(n.expires) || !s.cfg.Policies[n.mac].Managed ||
 		(expected != (MAC{}) && expected != n.mac) {
-		return nil
+		return MAC{}, false
 	}
 	if dst.Is4() {
 		if l, ok := s.leases[n.mac]; ok && (l.IP != dst || !now.Before(l.Expires)) {
-			return nil
+			return MAC{}, false
 		}
 		if m := s.reserved[dst]; m.Valid() && m != n.mac {
-			return nil
+			return MAC{}, false
 		}
 		if now.Before(s.declined[dst]) {
-			return nil
+			return MAC{}, false
 		}
 	}
-	return ethernet(s.cfg.MAC, n.mac, kind, ip)
+	return n.mac, true
 }

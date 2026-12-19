@@ -1,0 +1,438 @@
+package control
+
+import (
+	"errors"
+	"maps"
+	"net/netip"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"dev.shisheng.homoproxy/gateway/api"
+	pb "dev.shisheng.homoproxy/gateway/api/control"
+	"dev.shisheng.homoproxy/gateway/internal/lan"
+	"dev.shisheng.homoproxy/gateway/internal/profile"
+	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
+	"dev.shisheng.homoproxy/gateway/internal/worker"
+)
+
+type link interface {
+	MAC() [6]byte
+	MTU() int
+	Read() ([]byte, error)
+	Write([]byte) error
+	WriteBatch([][]byte) (int, error)
+	Close() error
+}
+type process interface {
+	Check(string) error
+	StartOrReload(string) error
+	Input([]byte) error
+	Snapshot() *api.Traffic
+	Close() error
+	Done() <-chan struct{}
+}
+type platform struct {
+	open   func(string) (link, error)
+	ports  func() ([]vmbridge.Interface, error)
+	worker func(func([]byte) error) (process, error)
+	now    func() time.Time
+}
+
+func nativePlatform() platform {
+	return platform{
+		open:  func(n string) (link, error) { return vmbridge.Open(n) },
+		ports: vmbridge.Interfaces, now: time.Now,
+		worker: func(f func([]byte) error) (process, error) { return worker.New(f) },
+	}
+}
+
+type datagram struct {
+	packet  []byte
+	mac     lan.MAC
+	version uint64
+}
+
+// The link and the DHCP clock stay independent of the worker's IPC queue.
+// Reloading a profile or resolving a remote rule set must not block renewals.
+type session struct {
+	plat        platform
+	link        link
+	lan         *lan.Server
+	persist     func(lan.State) error
+	ioMu        sync.Mutex
+	quitting    chan struct{}
+	once        sync.Once
+	tasks       sync.WaitGroup
+	incoming    chan datagram
+	version     atomic.Uint64
+	linkFailure atomic.Pointer[string]
+	drops       atomic.Int64
+	coreMu      sync.Mutex
+	current     *uplink
+	change      *pb.Change
+	fault       string
+	retryAt     time.Time
+}
+
+type uplink struct {
+	process
+	active  atomic.Bool
+	routes  atomic.Pointer[map[netip.Addr]lan.MAC]
+	profile string
+}
+
+func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save func(lan.State) error) (*session, error) {
+	l, err := p.open(c.Config.Port)
+	if err != nil {
+		return nil, errors.New("无法创建 VM 网关，请检查权限和网口")
+	}
+	cfg, err := parseSettings(c.Config, l.MAC(), enable)
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
+	server, err := lan.New(cfg, leases)
+	if err != nil {
+		l.Close()
+		return nil, errors.New("原租约与新网络设置冲突")
+	}
+	s := &session{plat: p, link: l, lan: server, persist: save, change: c, quitting: make(chan struct{}), incoming: make(chan datagram, 1024)}
+	// Probe the fixed VM address immediately, even before there are any clients.
+	if !s.handle(nil) {
+		s.stop()
+		return nil, errors.New("无法检查 VM 地址")
+	}
+	s.tasks.Add(3)
+	go s.reader()
+	go s.clock()
+	go s.forward()
+	return s, nil
+}
+
+func (s *session) fail(message string) { s.linkFailure.CompareAndSwap(nil, &message) }
+func (s *session) reader() {
+	defer s.tasks.Done()
+	for {
+		frame, err := s.link.Read()
+		if err != nil {
+			select {
+			case <-s.quitting:
+			default:
+				s.fail("有线网口已断开")
+			}
+			return
+		}
+		if !s.handle(frame) {
+			return
+		}
+	}
+}
+func (s *session) clock() {
+	defer s.tasks.Done()
+	t := time.NewTicker(150 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.quitting:
+			return
+		case <-t.C:
+			if !s.handle(nil) {
+				return
+			}
+		}
+	}
+}
+func (s *session) handle(frame []byte) bool {
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	if s.linkFailure.Load() != nil {
+		return false
+	}
+	select {
+	case <-s.quitting:
+		return false
+	default:
+	}
+	var result lan.Result
+	if frame == nil {
+		result = s.lan.Tick(s.plat.now())
+	} else {
+		result = s.lan.Handle(frame, s.plat.now())
+	}
+	if !s.emit(result) {
+		return false
+	}
+	if len(result.IP) > 0 {
+		// Bridge.Read passes an owned frame, never pooled back into vmnet.
+		select {
+		case s.incoming <- datagram{result.IP, result.Source, s.version.Load()}:
+		default:
+			s.drops.Add(1)
+		}
+	}
+	return true
+}
+
+func (s *session) emit(r lan.Result) bool {
+	if r.Dirty {
+		if err := s.persist(s.lan.State()); err != nil {
+			s.fail("无法保存租约，已停止地址分配")
+			return false
+		}
+	}
+	if len(r.Frames) > 0 {
+		n, err := s.link.WriteBatch(r.Frames)
+		if err != nil || n != len(r.Frames) {
+			s.fail("网关发送失败")
+			return false
+		}
+	}
+	return true
+}
+
+func (s *session) stop() {
+	s.once.Do(func() {
+		close(s.quitting)
+		s.ioMu.Lock()
+		_ = s.emit(s.lan.Shutdown(s.plat.now()))
+		s.ioMu.Unlock()
+		_ = s.link.Close()
+		s.tasks.Wait()
+		s.coreMu.Lock()
+		if s.current != nil {
+			s.current.active.Store(false)
+			_ = s.current.Close()
+			s.current = nil
+		}
+		s.coreMu.Unlock()
+	})
+}
+
+func endpoint(packet []byte, dest bool) netip.Addr {
+	if len(packet) < 20 {
+		return netip.Addr{}
+	}
+	switch packet[0] >> 4 {
+	case 4:
+		i := 12
+		if dest {
+			i = 16
+		}
+		return netip.AddrFrom4([4]byte(packet[i:]))
+	case 6:
+		if len(packet) >= 40 {
+			i := 8
+			if dest {
+				i = 24
+			}
+			return netip.AddrFrom16([16]byte(packet[i:]))
+		}
+	}
+	return netip.Addr{}
+}
+
+func (s *session) forward() {
+	defer s.tasks.Done()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	s.ensure()
+	for {
+		select {
+		case <-s.quitting:
+			return
+		case <-t.C:
+			s.ensure()
+		case d := <-s.incoming:
+			select {
+			case <-s.quitting:
+				return
+			default:
+			}
+			s.send(d)
+		}
+	}
+}
+
+func (s *session) ensure() {
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	if s.current != nil {
+		select {
+		case <-s.current.Done():
+			s.current.active.Store(false)
+			s.current = nil
+			s.fault = "代理进程已停止"
+		default:
+			return
+		}
+	}
+	if s.plat.now().Before(s.retryAt) {
+		return
+	}
+	if err := s.update(s.change, s.owners(), false); err != nil {
+		s.fault = "代理启动失败，DHCP 保持运行"
+		s.retryAt = s.plat.now().Add(10 * time.Second)
+	}
+}
+
+func (s *session) send(d datagram) {
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	if d.version != s.version.Load() || s.current == nil || s.linkFailure.Load() != nil {
+		return
+	}
+	ip := endpoint(d.packet, false)
+	if !s.lan.Owns(ip, d.mac, s.plat.now()) {
+		return
+	}
+	routes := *s.current.routes.Load()
+	if routes[ip] != d.mac {
+		owners := s.owners()
+		if owners[ip] != d.mac {
+			return
+		}
+		if err := s.update(s.change, owners, routes[ip].Valid()); err != nil {
+			s.fault = "设备规则未生效，已阻止错误分流"
+			return
+		}
+		if !s.lan.Owns(ip, d.mac, s.plat.now()) {
+			return
+		}
+	}
+	if err := s.current.Input(d.packet); err != nil {
+		s.drops.Add(1)
+	}
+}
+
+func (s *session) owners() map[netip.Addr]lan.MAC {
+	found := map[netip.Addr]lan.MAC{}
+	for _, device := range s.lan.Status(s.plat.now()).Devices {
+		if device.IPv4.IsValid() {
+			found[device.IPv4] = device.MAC
+		}
+		for _, ip := range device.IPv6 {
+			if ip.IsGlobalUnicast() {
+				found[ip] = device.MAC
+			}
+		}
+	}
+	return found
+}
+
+// All calls hold coreMu. A generation keeps its own reverse map. Once an IP
+// changes hands, delayed replies from the old worker can never reach its new owner.
+func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate bool) error {
+	sources := map[string][]netip.Addr{}
+	for ip, m := range owners {
+		if !c.Config.Devices[m.String()].GetManaged() {
+			delete(owners, ip)
+			continue
+		}
+		sources[m.String()] = append(sources[m.String()], ip)
+	}
+	for _, ips := range sources {
+		slices.SortFunc(ips, netip.Addr.Compare)
+	}
+	conf, err := profile.Build(c.Config, c.SingBox, profile.Input{DNS6: lan.DNS6(s.link.MAC()), MTU: s.link.MTU(), Sources: sources})
+	if err != nil {
+		return err
+	}
+	old := s.current
+	if old != nil {
+		prior := *old.routes.Load()
+		for ip, m := range prior {
+			if m != owners[ip] {
+				rotate = true
+				break
+			}
+		}
+		if !rotate && conf == old.profile {
+			if !maps.Equal(owners, prior) {
+				old.routes.Store(&owners)
+			}
+			s.fault = ""
+			return nil
+		}
+	}
+	next := &uplink{profile: conf}
+	next.routes.Store(&owners)
+	next.process, err = s.plat.worker(func(packet []byte) error {
+		if !next.active.Load() || s.linkFailure.Load() != nil {
+			return nil
+		}
+		dst := endpoint(packet, true)
+		m := (*next.routes.Load())[dst]
+		if !m.Valid() {
+			return nil
+		}
+		frame := s.lan.ReturnTo(packet, m, s.plat.now())
+		if len(frame) == 0 || !next.active.Load() {
+			return nil
+		}
+		return s.link.Write(frame)
+	})
+	if err != nil {
+		return errors.New("无法创建代理进程")
+	}
+	if err = next.StartOrReload(conf); err != nil {
+		next.Close()
+		return errors.New("代理配置启动失败，原配置继续使用")
+	}
+	if old != nil {
+		old.active.Store(false)
+	}
+	next.active.Store(true)
+	s.current = next
+	s.fault = ""
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+func (s *session) configure(c *pb.Change, dhcp bool) error {
+	network, err := parseSettings(c.Config, s.link.MAC(), dhcp)
+	if err != nil {
+		return err
+	}
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	// A DHCP-only operation must succeed even when the proxy node is down.
+	next := c != s.change
+	if next {
+		if err := s.update(c, s.owners(), false); err != nil {
+			return err
+		}
+	}
+	s.ioMu.Lock()
+	out, err := s.lan.Configure(network, s.plat.now())
+	if err == nil {
+		if !s.emit(out) {
+			err = errors.New("网关状态保存失败")
+			if previous, e := parseSettings(s.change.Config, s.link.MAC(), false); e == nil {
+				_, _ = s.lan.Configure(previous, s.plat.now())
+			}
+		} else if next {
+			s.version.Add(1)
+			s.change = c
+		}
+	}
+	s.ioMu.Unlock()
+	if err != nil && next {
+		if s.update(s.change, s.owners(), false) != nil {
+			s.fail("原网关规则恢复失败")
+		}
+	}
+	return err
+}
+
+func (s *session) traffic() (*api.Traffic, string) {
+	s.coreMu.Lock()
+	defer s.coreMu.Unlock()
+	if s.current == nil {
+		return &api.Traffic{}, s.fault
+	}
+	return s.current.Snapshot(), s.fault
+}

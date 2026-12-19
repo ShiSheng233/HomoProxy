@@ -1,0 +1,485 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	pb "dev.shisheng.homoproxy/gateway/api/control"
+	"dev.shisheng.homoproxy/gateway/internal/lan"
+	"dev.shisheng.homoproxy/gateway/internal/peerauth"
+	"dev.shisheng.homoproxy/gateway/internal/profile"
+	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+type Server struct {
+	pb.UnimplementedGatewayServer
+	mu                sync.Mutex
+	platform          platform
+	store             Storage
+	auth              func(context.Context) (uint32, bool)
+	state             serviceState
+	change            *pb.Change
+	live              *session
+	ports             []vmbridge.Interface
+	lastScan, retryAt time.Time
+	failure, observed string
+	closing           bool
+}
+
+func New(store Storage) (*Server, error) { return newServer(store, nativePlatform(), peerauth.User) }
+
+func newServer(store Storage, p platform, auth func(context.Context) (uint32, bool)) (*Server, error) {
+	state, change, err := store.loadProfile()
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{platform: p, store: store, state: state, change: change, auth: auth}
+	if state.Unclean && state.LastAlive > 0 {
+		last := time.Unix(state.LastAlive, 0).Local().Format("01-02 15:04")
+		s.record("warning", "系统", "上次运行意外中断，最后记录 "+last)
+	}
+	return s, nil
+}
+
+func (s *Server) authorize(ctx context.Context) (uint32, error) {
+	if s.closing {
+		return 0, status.Error(codes.Unavailable, "服务正在退出")
+	}
+	uid, ok := s.auth(ctx)
+	if !ok || uid == 0 || (s.state.Owner != 0 && uid != s.state.Owner) {
+		return 0, status.Error(codes.PermissionDenied, "管理权限不足")
+	}
+	return uid, nil
+}
+
+func (s *Server) record(level, category, message string) {
+	item := event{s.platform.now().Unix(), level, category, message}
+	s.state.History = append([]event{item}, s.state.History...)
+	if len(s.state.History) > 180 {
+		s.state.History = s.state.History[:180]
+	}
+}
+
+func (s *Server) persist() error {
+	if s.change.Config != nil {
+		encoded, err := proto.Marshal(s.change)
+		if err != nil {
+			return status.Error(codes.Internal, "配置保存失败")
+		}
+		s.state.Profile = encoded
+	}
+	s.state.LastAlive = s.platform.now().Unix()
+	s.state.Unclean = !s.closing
+	if err := s.store.write("state", s.state); err != nil {
+		return status.Error(codes.Internal, "无法写入家庭服务设置")
+	}
+	return nil
+}
+
+func (s *Server) scan(force bool) {
+	now := s.platform.now()
+	if !force && now.Sub(s.lastScan) < 8*time.Second {
+		return
+	}
+	s.ports, _ = s.platform.ports()
+	s.lastScan = now
+}
+
+func (s *Server) start() error {
+	if s.live != nil {
+		return nil
+	}
+	s.scan(true)
+	c := s.change.Config
+	if _, err := requirePort(c, s.ports); err != nil {
+		return err
+	}
+	key := leaseKey(c)
+	leases, err := s.store.loadLeases(key, s.platform.now())
+	if err != nil {
+		return errors.New("无法读取已保存的租约")
+	}
+	instance, err := openSession(s.platform, s.change, s.state.DHCP, leases, func(v lan.State) error { return s.store.write(key, v) })
+	if err != nil {
+		return err
+	}
+	s.live = instance
+	s.failure = ""
+	s.record("info", "网关", "已开始检查 VM 地址")
+	return nil
+}
+
+func (s *Server) stop() {
+	if s.live != nil {
+		s.live.stop()
+		s.live = nil
+	}
+}
+
+// Run restores the operator's last explicit selection only after the original
+// interface, host address and subnet have been identified.
+func (s *Server) Run(ctx context.Context) {
+	s.maintain()
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.Close()
+			return
+		case <-t.C:
+			s.maintain()
+		}
+	}
+}
+
+func (s *Server) maintain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return
+	}
+	now := s.platform.now()
+	if s.live != nil {
+		s.scan(false)
+		problem := ""
+		if failure := s.live.linkFailure.Load(); failure != nil {
+			problem = *failure
+		} else if _, err := requirePort(s.change.Config, s.ports); err != nil {
+			problem = err.Error()
+		}
+		st := s.live.lan.Status(now)
+		if st.VMConflict.Valid() {
+			problem = health(st, s.state.DHCP)
+			s.state.Enabled = false
+			s.state.DHCP = false
+			s.change.Revision++
+		}
+		if problem != "" {
+			s.stop()
+			s.failure = problem
+			s.retryAt = now.Add(12 * time.Second)
+		} else if st.OtherDHCP.IsValid() && s.state.DHCP {
+			// The packet layer has already stopped. Persist the stop before
+			// any subsequent process restart can re-enable the responder.
+			s.state.DHCP = false
+			s.change.Revision++
+			s.failure = health(st, false)
+			_ = s.live.configure(s.change, false)
+		}
+	}
+	if s.live == nil && s.state.Enabled && !now.Before(s.retryAt) {
+		if err := s.start(); err != nil {
+			s.failure = err.Error()
+			s.retryAt = now.Add(15 * time.Second)
+		}
+	}
+	if s.state.Owner == 0 {
+		return
+	}
+	fault := s.failure
+	if s.live != nil {
+		if reason := health(s.live.lan.Status(now), s.state.DHCP); reason != "" {
+			fault = reason
+		}
+		if s.live.coreMu.TryLock() {
+			if s.live.fault != "" {
+				fault = s.live.fault
+			}
+			s.live.coreMu.Unlock()
+		}
+	}
+	if s.observed != fault {
+		if fault != "" {
+			s.record("warning", "诊断", fault)
+		} else if s.observed != "" {
+			s.record("info", "诊断", "故障已恢复")
+		}
+		s.observed = fault
+		s.state.LastAlive = 0
+	}
+	if now.Unix()-s.state.LastAlive >= 60 || s.state.LastAlive == 0 {
+		if s.persist() != nil {
+			s.stop()
+			s.failure = "无法保存服务状态"
+			s.state.Enabled = false
+			s.state.DHCP = false
+		}
+	}
+}
+
+func (s *Server) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return
+	}
+	s.closing = true
+	s.stop()
+	if s.state.Owner != 0 {
+		s.record("info", "系统", "家庭服务进程正常退出")
+		_ = s.persist()
+	}
+}
+
+func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uid, err := s.authorize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in == nil || in.Config == nil || in.Revision != s.change.Revision {
+		return nil, stale()
+	}
+	change := proto.CloneOf(in)
+	cfg := change.Config
+	if s.live != nil && !sameLink(s.change.Config, cfg) {
+		return nil, bad("请先停止家庭服务，再更换网段或网关地址")
+	}
+	if proto.Equal(s.change, change) {
+		return s.snapshot(), nil
+	}
+	mac := placeholderMAC(cfg)
+	if s.live != nil {
+		mac = s.live.link.MAC()
+	}
+	if _, err := parseSettings(cfg, mac, false); err != nil {
+		return nil, bad("网络地址或设备保留设置有误")
+	}
+	local, err := localConfig(change)
+	if err != nil {
+		return nil, bad(sanitized(err.Error()))
+	}
+	gateway, err := profile.Build(cfg, change.SingBox, profile.Input{DNS6: lan.DNS6(mac), MTU: 1500})
+	if err != nil {
+		return nil, bad(sanitized(err.Error()))
+	}
+	verifier, err := s.platform.worker(func([]byte) error { return nil })
+	if err != nil {
+		return nil, bad("无法启动配置检查进程")
+	}
+	err = verifier.Check(local)
+	if err == nil {
+		err = verifier.Check(gateway)
+	}
+	_ = verifier.Close()
+	if err != nil {
+		return nil, bad("sing-box 未通过配置检查")
+	}
+	if ctx.Err() != nil {
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	old, oldChange := s.state, s.change
+	if !sameLink(oldChange.Config, cfg) {
+		s.state.DHCP = false
+		s.state.Enabled = false
+	}
+	change.Revision++
+	if s.live != nil {
+		if err := s.live.configure(change, s.state.DHCP); err != nil {
+			return nil, bad(sanitized(err.Error()))
+		}
+	}
+	s.state.Owner = uid
+	s.change = change
+	s.record("info", "配置", "已应用代理和设备设置")
+	if err = s.persist(); err != nil {
+		s.state = old
+		s.change = oldChange
+		if s.live != nil && s.live.configure(oldChange, old.DHCP) != nil {
+			s.stop()
+			s.failure = "设置恢复失败，家庭服务已停止"
+		}
+		return nil, err
+	}
+	return s.snapshot(), nil
+}
+
+func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.authorize(ctx); err != nil {
+		return nil, err
+	}
+	if a == nil || a.Revision != s.change.Revision {
+		return nil, stale()
+	}
+	if s.change.Config == nil {
+		return nil, bad("请先应用家庭设置")
+	}
+	old := s.state
+	oldFailure := s.failure
+	switch a.Operation {
+	case pb.Action_START:
+		if err := s.start(); err != nil {
+			s.failure = err.Error()
+			s.record("warning", "网关", s.failure)
+			_ = s.persist()
+			return nil, bad(s.failure)
+		}
+		s.state.Enabled = true
+	case pb.Action_STOP:
+		s.state.Enabled = false
+		s.state.DHCP = false
+		s.failure = ""
+		s.record("info", "网关", "已停止家庭服务")
+	case pb.Action_ENABLE_DHCP, pb.Action_PAUSE_DHCP:
+		enable := a.Operation == pb.Action_ENABLE_DHCP
+		if s.live == nil {
+			return nil, bad("请先启动 VM 网关")
+		}
+		if enable && (!a.Confirmed || !s.live.lan.Status(s.platform.now()).VMReady) {
+			return nil, bad("请确认 VM 地址就绪，原路由器已关闭 DHCP")
+		}
+		if enable && s.live.lan.Status(s.platform.now()).OtherDHCP.IsValid() {
+			return nil, bad("发现其他 DHCP，请暂停后重试")
+		}
+		s.state.DHCP = enable
+		if enable {
+			s.failure = ""
+			s.record("info", "DHCP", "正在检查是否存在其他地址分配服务")
+		} else {
+			s.record("info", "DHCP", "已暂停地址分配")
+		}
+	default:
+		return nil, bad("未知操作")
+	}
+	s.change.Revision++
+	// Store intent before enabling DHCP. A failed durable pause also stops
+	// replies for the current session and surfaces a fault to the operator.
+	if err := s.persist(); err != nil {
+		s.state = old
+		s.change.Revision--
+		s.failure = oldFailure
+		if a.Operation != pb.Action_ENABLE_DHCP {
+			s.stop()
+			s.state.Enabled = false
+			s.state.DHCP = false
+			s.failure = "持久化失败，请检查后台服务"
+		}
+		return nil, err
+	}
+	if a.Operation == pb.Action_STOP {
+		s.stop()
+	}
+	if a.Operation == pb.Action_ENABLE_DHCP || a.Operation == pb.Action_PAUSE_DHCP {
+		if err := s.live.configure(s.change, s.state.DHCP); err != nil {
+			s.state.DHCP = false
+			s.failure = "地址分配设置未能应用"
+			if s.live.configure(s.change, false) != nil {
+				s.stop()
+				s.state.Enabled = false
+			}
+			_ = s.persist()
+			return nil, bad(s.failure)
+		}
+	}
+	return s.snapshot(), nil
+}
+
+func stale() error             { return status.Error(codes.Aborted, "设置已经变化，请刷新后重试") }
+func bad(message string) error { return status.Error(codes.FailedPrecondition, message) }
+
+func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.authorize(ctx); err != nil {
+		return nil, err
+	}
+	c := s.change.Config
+	s.scan(true)
+	if _, err := requirePort(c, s.ports); err != nil {
+		return nil, bad(err.Error())
+	}
+	raw, err := localConfig(s.change)
+	if err != nil {
+		return nil, bad("无法生成本机配置")
+	}
+	ip, err := netip.ParseAddr(c.Host)
+	if err != nil {
+		return nil, bad("请检查本机地址")
+	}
+	return &pb.LocalSettings{Config: raw, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(), Revision: s.change.Revision}, nil
+}
+
+func (s *Server) Inspect(ctx context.Context, _ *pb.Empty) (*pb.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.authorize(ctx); err != nil {
+		return nil, err
+	}
+	return s.snapshot(), nil
+}
+
+func (s *Server) Watch(_ *pb.Empty, stream grpc.ServerStreamingServer[pb.Status]) error {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		response, err := s.Inspect(stream.Context(), nil)
+		if err != nil {
+			return err
+		}
+		if err = stream.Send(response); err != nil {
+			return err
+		}
+		select {
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Server) snapshot() *pb.Status {
+	s.scan(false)
+	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DhcpEnabled: s.state.DHCP, Fault: s.failure}
+	if s.change.Config != nil {
+		r.Config = proto.CloneOf(s.change.Config)
+	}
+	for _, p := range s.ports {
+		r.Ports = append(r.Ports, &pb.Port{Name: p.Name, DisplayName: p.DisplayName, Kind: p.Kind, Ipv4: slices.Clone(p.IPv4), Up: p.Up && p.Running})
+	}
+	for _, e := range s.state.History {
+		r.Events = append(r.Events, &pb.Event{Time: e.Time, Level: e.Level, Category: e.Category, Message: e.Message})
+	}
+	if s.live == nil {
+		return r
+	}
+	st := s.live.lan.Status(s.platform.now())
+	r.Ready = st.VMReady
+	r.DhcpReady = st.DHCPReady
+	r.Ipv6Ready = st.IPv6Ready
+	r.RelaySeen = st.RouterSeen
+	r.VmMac = lan.MAC(s.live.link.MAC()).String()
+	if r.Config.Ipv6 {
+		r.Dns6 = lan.DNS6(s.live.link.MAC()).String()
+	}
+	if warning := health(st, s.state.DHCP); warning != "" {
+		r.Fault = warning
+	}
+	for _, d := range st.Devices {
+		device := &pb.Device{Mac: d.MAC.String(), Hostname: d.Hostname, Ipv4: visible(d.IPv4), LastSeen: stamp(d.LastSeen), Expires: stamp(d.LeaseUntil), Granted: d.Granted, Seen4: d.Seen4, Seen6: d.Seen6, Advertised: d.Advertised}
+		for _, ip := range d.IPv6 {
+			device.Ipv6 = append(device.Ipv6, ip.String())
+		}
+		r.Devices = append(r.Devices, device)
+	}
+	traffic, problem := s.live.traffic()
+	r.Traffic = traffic
+	if r.Fault == "" {
+		r.Fault = problem
+	}
+	if r.Fault == "" && traffic.GetLastError() != "" {
+		r.Fault = "代理处理异常，请检查节点"
+	}
+	return r
+}

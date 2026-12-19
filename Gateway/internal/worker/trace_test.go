@@ -28,6 +28,10 @@ func traceFixture() *api.RouteBook {
 			{Kind: "profile", Number: 2, Match: "ip_cidr", Value: "192.0.2.0/24"},
 		},
 		Manual: map[string]string{"家庭": "media", "media": "B"},
+		Neighbors: map[string]string{
+			"192.168.1.20": "02:11:22:33:44:55",
+			"2001:db8::20": "02:11:22:33:44:55",
+		},
 	}
 }
 
@@ -86,6 +90,7 @@ func TestTracedWorkerTransaction(t *testing.T) {
 	}
 	book.Rules[0].Number = 999
 	book.Manual["media"] = "A"
+	delete(book.Neighbors, "192.168.1.20")
 	got := p.Snapshot()
 	if !got.Running || got.CurrentNode != "B" || got.LastError != "" || len(got.Connections) != 1 {
 		t.Fatal("rule order, source metadata or nested manual selection did not reach the child")

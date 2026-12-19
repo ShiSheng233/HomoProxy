@@ -252,6 +252,9 @@ nonisolated struct HP_RouteBook: Sendable {
 
   var manual: Dictionary<String,String> = [:]
 
+  /// IPv4 or IPv6 string -> canonical MAC
+  var neighbors: Dictionary<String,String> = [:]
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -804,7 +807,7 @@ nonisolated extension HP_RuleSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".RouteBook"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rules\0\u{1}manual\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rules\0\u{1}manual\0\u{1}neighbors\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -814,6 +817,7 @@ nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._Messag
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.rules) }()
       case 2: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.manual) }()
+      case 3: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.neighbors) }()
       default: break
       }
     }
@@ -826,12 +830,16 @@ nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.manual.isEmpty {
       try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.manual, fieldNumber: 2)
     }
+    if !self.neighbors.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.neighbors, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: HP_RouteBook, rhs: HP_RouteBook) -> Bool {
     if lhs.rules != rhs.rules {return false}
     if lhs.manual != rhs.manual {return false}
+    if lhs.neighbors != rhs.neighbors {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

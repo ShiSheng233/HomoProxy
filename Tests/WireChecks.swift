@@ -27,7 +27,8 @@ enum WireChecks {
         let local = try HP_LocalSettings(serializedBytes:Data(contentsOf:dir.appending(path:"local.pb")))
         let reply = try HP_TunnelReply(serializedBytes:Data(contentsOf:dir.appending(path:"reply.pb")))
         guard status.ready && status.config.vm == "192.168.87.2" && status.revision == 502 &&
-                status.linkEpoch == "ethernet-epoch" && local.lanIpv6 == ["2001:db8:87::/64","fd00:abcd::53/128"] &&
+                status.linkEpoch == "ethernet-epoch" && status.desiredRunning &&
+                local.lanIpv6 == ["2001:db8:87::/64","fd00:abcd::53/128"] && local.book.neighbors.isEmpty &&
                 status.devices.first?.ipv6.first == "fd00::1234" && status.dhcpReady && status.droppedPackets == 41 &&
                 status.traffic.uploadBytes == 8_000_000_001 && status.traffic.groups.first?.selected == "direct" &&
                 status.traffic.connections.first?.network == "udp" && status.traffic.proxyFailures == 4 &&

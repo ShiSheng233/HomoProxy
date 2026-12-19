@@ -62,6 +62,7 @@ message RuleSource {
 message RouteBook {
   repeated RuleSource rules = 1;
   map<string, string> manual = 2;
+  map<string, string> neighbors = 3; // IPv4 or IPv6 string -> canonical MAC
 }
 message TracedConfig {
   string config = 1;

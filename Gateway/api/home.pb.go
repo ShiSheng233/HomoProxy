@@ -649,6 +649,7 @@ type RouteBook struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Rules         []*RuleSource          `protobuf:"bytes,1,rep,name=rules,proto3" json:"rules,omitempty"`
 	Manual        map[string]string      `protobuf:"bytes,2,rep,name=manual,proto3" json:"manual,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Neighbors     map[string]string      `protobuf:"bytes,3,rep,name=neighbors,proto3" json:"neighbors,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // IPv4 or IPv6 string -> canonical MAC
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -693,6 +694,13 @@ func (x *RouteBook) GetRules() []*RuleSource {
 func (x *RouteBook) GetManual() map[string]string {
 	if x != nil {
 		return x.Manual
+	}
+	return nil
+}
+
+func (x *RouteBook) GetNeighbors() map[string]string {
+	if x != nil {
+		return x.Neighbors
 	}
 	return nil
 }
@@ -950,11 +958,15 @@ const file_home_proto_rawDesc = "" +
 	"\x06number\x18\x02 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03mac\x18\x03 \x01(\tR\x03mac\x12\x14\n" +
 	"\x05match\x18\x04 \x01(\tR\x05match\x12\x14\n" +
-	"\x05value\x18\x05 \x01(\tR\x05value\"\xa9\x01\n" +
+	"\x05value\x18\x05 \x01(\tR\x05value\"\xa8\x02\n" +
 	"\tRouteBook\x12)\n" +
 	"\x05rules\x18\x01 \x03(\v2\x13.home.v1.RuleSourceR\x05rules\x126\n" +
-	"\x06manual\x18\x02 \x03(\v2\x1e.home.v1.RouteBook.ManualEntryR\x06manual\x1a9\n" +
+	"\x06manual\x18\x02 \x03(\v2\x1e.home.v1.RouteBook.ManualEntryR\x06manual\x12?\n" +
+	"\tneighbors\x18\x03 \x03(\v2!.home.v1.RouteBook.NeighborsEntryR\tneighbors\x1a9\n" +
 	"\vManualEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
+	"\x0eNeighborsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"N\n" +
 	"\fTracedConfig\x12\x16\n" +
@@ -985,7 +997,7 @@ func file_home_proto_rawDescGZIP() []byte {
 	return file_home_proto_rawDescData
 }
 
-var file_home_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_home_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_home_proto_goTypes = []any{
 	(*Traffic)(nil),       // 0: home.v1.Traffic
 	(*Source)(nil),        // 1: home.v1.Source
@@ -999,6 +1011,7 @@ var file_home_proto_goTypes = []any{
 	(*RouteHop)(nil),      // 9: home.v1.RouteHop
 	(*RouteTrace)(nil),    // 10: home.v1.RouteTrace
 	nil,                   // 11: home.v1.RouteBook.ManualEntry
+	nil,                   // 12: home.v1.RouteBook.NeighborsEntry
 }
 var file_home_proto_depIdxs = []int32{
 	1,  // 0: home.v1.Traffic.devices:type_name -> home.v1.Source
@@ -1009,14 +1022,15 @@ var file_home_proto_depIdxs = []int32{
 	0,  // 5: home.v1.TunnelReply.traffic:type_name -> home.v1.Traffic
 	6,  // 6: home.v1.RouteBook.rules:type_name -> home.v1.RuleSource
 	11, // 7: home.v1.RouteBook.manual:type_name -> home.v1.RouteBook.ManualEntry
-	7,  // 8: home.v1.TracedConfig.book:type_name -> home.v1.RouteBook
-	6,  // 9: home.v1.RouteTrace.rule:type_name -> home.v1.RuleSource
-	9,  // 10: home.v1.RouteTrace.hops:type_name -> home.v1.RouteHop
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	12, // 8: home.v1.RouteBook.neighbors:type_name -> home.v1.RouteBook.NeighborsEntry
+	7,  // 9: home.v1.TracedConfig.book:type_name -> home.v1.RouteBook
+	6,  // 10: home.v1.RouteTrace.rule:type_name -> home.v1.RuleSource
+	9,  // 11: home.v1.RouteTrace.hops:type_name -> home.v1.RouteHop
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_home_proto_init() }
@@ -1030,7 +1044,7 @@ func file_home_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_home_proto_rawDesc), len(file_home_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -68,7 +68,7 @@ func TestSwiftControlContract(t *testing.T) {
 	}}
 	traffic.Connections[0].Outbound = "direct"
 	put("status.pb", &pb.Status{Ready: true, Running: true, Revision: 502, Config: conf, DhcpReady: true, DroppedPackets: 41,
-		LinkEpoch: "ethernet-epoch", Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
+		LinkEpoch: "ethernet-epoch", DesiredRunning: true, Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
 	put("local.pb", &pb.LocalSettings{LanIpv6: cmd.LanIpv6})
 	put("reply.pb", &api.TunnelReply{Ok: true, Traffic: traffic})
 }

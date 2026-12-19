@@ -22,6 +22,7 @@ const (
 	check
 	reload
 	snapshot
+	reloadTraced
 )
 
 const (
@@ -31,10 +32,12 @@ const (
 )
 
 const (
-	maxConfig   = 8 << 20
-	maxSnapshot = 4 << 20
-	maxPacket   = 65535
-	packetTTL   = 3 * time.Second
+	maxConfig    = 8 << 20
+	maxRouteBook = 4 << 20
+	maxTraced    = maxConfig + maxRouteBook + 10 // two one-byte tags plus two four-byte lengths
+	maxSnapshot  = 4 << 20
+	maxPacket    = 65535
+	packetTTL    = 3 * time.Second
 )
 
 var (
@@ -48,7 +51,7 @@ var (
 )
 
 // A control frame contains a one-byte command/status, a big-endian length
-// and either the original sing-box configuration or a Protobuf snapshot.
+// and either the original sing-box configuration or a Protobuf message.
 func writeMessage(w io.Writer, code byte, body []byte) error {
 	var header [5]byte
 	header[0] = code
@@ -60,12 +63,27 @@ func writeMessage(w io.Writer, code byte, body []byte) error {
 }
 
 func readMessage(r io.Reader, limit uint32) (byte, []byte, error) {
+	return readBounded(r, func(byte) uint32 { return limit })
+}
+
+func requestLimit(op byte) uint32 {
+	switch op {
+	case check, reload:
+		return maxConfig
+	case reloadTraced:
+		return maxTraced
+	default:
+		return 0
+	}
+}
+
+func readBounded(r io.Reader, limit func(byte) uint32) (byte, []byte, error) {
 	var header [5]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return 0, nil, err
 	}
 	n := binary.BigEndian.Uint32(header[1:])
-	if n > limit {
+	if n > limit(header[0]) {
 		return 0, nil, ErrTooLarge
 	}
 	body := make([]byte, n)

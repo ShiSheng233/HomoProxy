@@ -16,6 +16,7 @@ import (
 	"dev.shisheng.homoproxy/gateway/internal/profile"
 	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
 	"dev.shisheng.homoproxy/gateway/internal/worker"
+	"google.golang.org/protobuf/proto"
 )
 
 type link interface {
@@ -28,7 +29,7 @@ type link interface {
 }
 type process interface {
 	Check(string) error
-	StartOrReload(string) error
+	StartTraced(string, *api.RouteBook) error
 	Input([]byte) error
 	Snapshot() *api.Traffic
 	Close() error
@@ -79,6 +80,7 @@ type session struct {
 }
 
 type uplink struct {
+	book *api.RouteBook
 	process
 	active  atomic.Bool
 	routes  atomic.Pointer[map[netip.Addr]lan.MAC]
@@ -349,7 +351,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 	for _, ips := range sources {
 		slices.SortFunc(ips, netip.Addr.Compare)
 	}
-	conf, err := profile.Build(c.Config, c.SingBox, profile.Input{DNS6: lan.DNS6(s.link.MAC()), MTU: s.link.MTU(), Sources: sources})
+	conf, book, err := profile.BuildTraced(c.Config, c.SingBox, profile.Input{DNS6: lan.DNS6(s.link.MAC()), MTU: s.link.MTU(), Sources: sources})
 	if err != nil {
 		return err
 	}
@@ -364,11 +366,13 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 		}
 		// Keep unrelated connections alive when the only difference is the
 		// choice in one selector. Worker checks the same invariant again.
-		if !rotate && maps.Equal(owners, prior) && engine.CanSwitchSelector(old.profile, conf) {
-			if err := old.StartOrReload(conf); err != nil {
+		if !rotate && ((conf == old.profile && !proto.Equal(old.book, book)) || (maps.Equal(owners, prior) && engine.CanSwitchSelector(old.profile, conf))) {
+			if err := old.StartTraced(conf, book); err != nil {
 				return errors.New("节点切换失败，已保留原选择")
 			}
 			old.profile = conf
+			old.book = book
+			old.routes.Store(&owners)
 			s.fault = ""
 			s.remapAt = time.Time{}
 			return nil
@@ -382,7 +386,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 			return nil
 		}
 	}
-	next := &uplink{profile: conf}
+	next := &uplink{profile: conf, book: book}
 	next.routes.Store(&owners)
 	next.process, err = s.plat.worker(func(packet []byte) error {
 		if !next.active.Load() || s.linkFailure.Load() != nil {
@@ -402,7 +406,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 	if err != nil {
 		return errors.New("无法创建代理进程")
 	}
-	if err = next.StartOrReload(conf); err != nil {
+	if err = next.StartTraced(conf, book); err != nil {
 		next.Close()
 		return errors.New("代理配置启动失败，原配置继续使用")
 	}

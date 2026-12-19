@@ -105,7 +105,7 @@ func unexpected(err error) error {
 func commands(c net.Conn, core packetEngine, validate func(string) error, dropped *atomic.Bool) error {
 	greeted := false
 	for {
-		op, body, err := readMessage(c, maxConfig)
+		op, body, err := readBounded(c, requestLimit)
 		if err != nil {
 			return err
 		}
@@ -126,6 +126,8 @@ func commands(c net.Conn, core packetEngine, validate func(string) error, droppe
 			if len(body) == 0 || apply(string(body)) != nil {
 				code = rejected // do not transmit a library's raw error
 			}
+		case op == reloadTraced:
+			code = applyTraced(core, body)
 		case op == snapshot && len(body) == 0:
 			s := core.Snapshot()
 			if s.LastError != "" || dropped.Swap(false) {

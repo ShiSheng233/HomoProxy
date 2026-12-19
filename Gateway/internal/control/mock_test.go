@@ -91,7 +91,10 @@ func (w *rpcWorker) Check(config string) error {
 	}
 	return nil
 }
-func (w *rpcWorker) StartOrReload(config string) error {
+func (w *rpcWorker) StartTraced(config string, book *api.RouteBook) error {
+	if book == nil || len(book.Rules) < 2 {
+		return errors.New("missing rule index")
+	}
 	if w.lab.rejectStart.Load() || !strings.Contains(config, `"default_interface":"en8"`) {
 		return errors.New(rpcSecret)
 	}

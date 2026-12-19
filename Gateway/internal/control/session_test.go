@@ -150,7 +150,10 @@ type sessProcess struct {
 }
 
 func (*sessProcess) Check(string) error { return nil }
-func (p *sessProcess) StartOrReload(config string) error {
+func (p *sessProcess) StartTraced(config string, book *api.RouteBook) error {
+	if book == nil || len(book.Rules) < 2 {
+		return errors.New("missing rule index")
+	}
 	if p.startHook != nil {
 		p.startHook()
 	}

@@ -155,7 +155,7 @@ func launch(cmd *exec.Cmd, writePacket func([]byte) error) (*Process, error) {
 		})
 		p.finish(transportError(err))
 	}()
-	if _, err := p.request(hello, "", startTimeout); err != nil {
+	if _, err := p.request(hello, "", nil, startTimeout); err != nil {
 		_ = p.Close()
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (p *Process) terminal() error {
 	}
 }
 
-func (p *Process) request(op byte, config string, timeout time.Duration) ([]byte, error) {
+func (p *Process) request(op byte, config string, book *api.RouteBook, timeout time.Duration) ([]byte, error) {
 	if len(config) > maxConfig {
 		return nil, ErrTooLarge
 	}
@@ -206,12 +206,21 @@ func (p *Process) request(op byte, config string, timeout time.Duration) ([]byte
 	if err := p.terminal(); err != nil {
 		return nil, err
 	}
-	err := p.control.SetDeadline(time.Now().Add(timeout))
-	if err == nil {
-		data := []byte(config)
-		err = writeMessage(p.control, op, data)
-		clear(data)
+	var data []byte
+	var err error
+	if op == reloadTraced {
+		data, err = encodeTraced(config, book)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		data = []byte(config)
 	}
+	err = p.control.SetDeadline(time.Now().Add(timeout))
+	if err == nil {
+		err = writeMessage(p.control, op, data)
+	}
+	clear(data)
 	var code byte
 	var reply []byte
 	if err == nil {
@@ -227,13 +236,13 @@ func (p *Process) request(op byte, config string, timeout time.Duration) ([]byte
 	}
 	switch {
 	case code == success:
-		if op == reload {
+		if op == reload || op == reloadTraced {
 			p.running.Store(true)
 		}
 		return reply, nil
-	case code == rejected && (op == check || op == reload) && len(reply) == 0:
+	case code == rejected && (op == check || op == reload || op == reloadTraced) && len(reply) == 0:
 		return nil, ErrConfig
-	case code == tooLarge && op == snapshot && len(reply) == 0:
+	case code == tooLarge && (op == snapshot || op == reloadTraced) && len(reply) == 0:
 		return nil, ErrTooLarge
 	default:
 		p.finish(ErrProtocol)
@@ -242,12 +251,19 @@ func (p *Process) request(op byte, config string, timeout time.Duration) ([]byte
 }
 
 func (p *Process) Check(config string) error {
-	_, err := p.request(check, config, setupTimeout)
+	_, err := p.request(check, config, nil, setupTimeout)
 	return err
 }
 
 func (p *Process) StartOrReload(config string) error {
-	_, err := p.request(reload, config, setupTimeout)
+	_, err := p.request(reload, config, nil, setupTimeout)
+	return err
+}
+
+// StartTraced installs the configuration and its matching rule provenance in
+// one command. A rejected command leaves the current engine active.
+func (p *Process) StartTraced(config string, book *api.RouteBook) error {
+	_, err := p.request(reloadTraced, config, book, setupTimeout)
 	return err
 }
 
@@ -271,7 +287,7 @@ func (p *Process) Input(packet []byte) error {
 }
 
 func (p *Process) Snapshot() *api.Traffic {
-	data, err := p.request(snapshot, "", queryTimeout)
+	data, err := p.request(snapshot, "", nil, queryTimeout)
 	if err != nil {
 		return &api.Traffic{LastError: err.Error()}
 	}

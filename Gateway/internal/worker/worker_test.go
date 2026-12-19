@@ -71,8 +71,13 @@ func TestOfflineWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode == "echo" {
-		err := serve(control, packets, &echoEngine{pipe: packets}, func(cfg string) error {
+	if mode == "echo" || mode == "trace" {
+		base := &echoEngine{pipe: packets}
+		var backend packetEngine = base
+		if mode == "trace" {
+			backend = &traceEcho{echoEngine: base}
+		}
+		err := serve(control, packets, backend, func(cfg string) error {
 			if cfg == "valid" {
 				return nil
 			}
@@ -87,7 +92,7 @@ func TestOfflineWorker(t *testing.T) {
 	if op != hello || err != nil || writeMessage(control, success, nil) != nil {
 		t.Fatal("handshake")
 	}
-	if _, _, err := readMessage(control, maxConfig); err != nil {
+	if _, _, err := readBounded(control, requestLimit); err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
@@ -282,7 +287,7 @@ func TestWorkerFailureAndTimeout(t *testing.T) {
 				return nil
 			})
 			if tc.mode == "stall" {
-				if _, err := p.request(check, "valid", 100*time.Millisecond); !errors.Is(err, tc.want) {
+				if _, err := p.request(check, "valid", nil, 100*time.Millisecond); !errors.Is(err, tc.want) {
 					t.Fatalf("timeout: %v", err)
 				}
 			} else if s := p.Snapshot(); s.Running || s.LastError != tc.want.Error() {

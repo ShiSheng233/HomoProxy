@@ -425,7 +425,7 @@ func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettin
 	if _, err := requirePort(c, s.ports); err != nil {
 		return nil, bad(err.Error())
 	}
-	raw, err := localConfig(s.change)
+	raw, book, err := profile.BuildTraced(c, s.change.SingBox, profile.Input{Local: true, MTU: 1500})
 	if err != nil {
 		return nil, bad("无法生成本机配置")
 	}
@@ -433,7 +433,7 @@ func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettin
 	if err != nil {
 		return nil, bad("请检查本机地址")
 	}
-	return &pb.LocalSettings{Config: raw, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(), Revision: s.change.Revision}, nil
+	return &pb.LocalSettings{Config: raw, Book: book, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(), Revision: s.change.Revision}, nil
 }
 
 func (s *Server) Inspect(ctx context.Context, _ *pb.Empty) (*pb.Status, error) {

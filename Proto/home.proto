@@ -36,6 +36,7 @@ message Flow {
   bool active = 8;
   int64 upload_bytes = 9;
   int64 download_bytes = 10;
+  RouteTrace trace = 11;
 }
 message Group {
   string tag = 1;
@@ -46,5 +47,35 @@ message Group {
 }
 
 // Apple provider messages are local OS messages, not HTTP connections.
-message TunnelCommand { string action = 1; string config = 2; string lan = 3; }
+message TunnelCommand { string action = 1; string config = 2; string lan = 3; RouteBook book = 4; }
 message TunnelReply { bool ok = 1; string error = 2; Traffic traffic = 3; }
+
+// One entry per compiled rule. The source number follows the user's original
+// list (one-based) even when device-specific rules are inserted or omitted.
+message RuleSource {
+  string kind = 1;
+  int32 number = 2;
+  string mac = 3;
+  string match = 4;
+  string value = 5;
+}
+message RouteBook {
+  repeated RuleSource rules = 1;
+  map<string, string> manual = 2;
+}
+message TracedConfig {
+  string config = 1;
+  RouteBook book = 2;
+}
+message RouteHop {
+  string tag = 1;
+  string type = 2;
+  string selected = 3;
+  string reason = 4;
+}
+message RouteTrace {
+  RuleSource rule = 1;
+  int32 index = 2;
+  repeated RouteHop hops = 3;
+  string final_type = 4;
+}

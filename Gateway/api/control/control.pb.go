@@ -238,6 +238,7 @@ type LocalSettings struct {
 	Config        string                 `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
 	Lan           string                 `protobuf:"bytes,2,opt,name=lan,proto3" json:"lan,omitempty"`
 	Revision      int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	Book          *api.RouteBook         `protobuf:"bytes,4,opt,name=book,proto3" json:"book,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -291,6 +292,13 @@ func (x *LocalSettings) GetRevision() int64 {
 		return x.Revision
 	}
 	return 0
+}
+
+func (x *LocalSettings) GetBook() *api.RouteBook {
+	if x != nil {
+		return x.Book
+	}
+	return nil
 }
 
 type Settings struct {
@@ -1030,11 +1038,12 @@ const file_control_proto_rawDesc = "" +
 	"\x04STOP\x10\x02\x12\x0f\n" +
 	"\vENABLE_DHCP\x10\x03\x12\x0e\n" +
 	"\n" +
-	"PAUSE_DHCP\x10\x04\"U\n" +
+	"PAUSE_DHCP\x10\x04\"}\n" +
 	"\rLocalSettings\x12\x16\n" +
 	"\x06config\x18\x01 \x01(\tR\x06config\x12\x10\n" +
 	"\x03lan\x18\x02 \x01(\tR\x03lan\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\x03R\brevision\"\xad\x04\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\x12&\n" +
+	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\"\xad\x04\n" +
 	"\bSettings\x12\x12\n" +
 	"\x04port\x18\x01 \x01(\tR\x04port\x12\x12\n" +
 	"\x04host\x18\x02 \x01(\tR\x04host\x12\x16\n" +
@@ -1153,35 +1162,37 @@ var file_control_proto_goTypes = []any{
 	(*Port)(nil),          // 11: home.v1.Port
 	nil,                   // 12: home.v1.Settings.DevicesEntry
 	nil,                   // 13: home.v1.Settings.SelectionsEntry
-	(*api.Traffic)(nil),   // 14: home.v1.Traffic
+	(*api.RouteBook)(nil), // 14: home.v1.RouteBook
+	(*api.Traffic)(nil),   // 15: home.v1.Traffic
 }
 var file_control_proto_depIdxs = []int32{
 	5,  // 0: home.v1.Change.config:type_name -> home.v1.Settings
 	0,  // 1: home.v1.Action.operation:type_name -> home.v1.Action.Operation
-	12, // 2: home.v1.Settings.devices:type_name -> home.v1.Settings.DevicesEntry
-	7,  // 3: home.v1.Settings.rules:type_name -> home.v1.Rule
-	13, // 4: home.v1.Settings.selections:type_name -> home.v1.Settings.SelectionsEntry
-	9,  // 5: home.v1.Status.devices:type_name -> home.v1.Device
-	10, // 6: home.v1.Status.events:type_name -> home.v1.Event
-	11, // 7: home.v1.Status.ports:type_name -> home.v1.Port
-	14, // 8: home.v1.Status.traffic:type_name -> home.v1.Traffic
-	5,  // 9: home.v1.Status.config:type_name -> home.v1.Settings
-	6,  // 10: home.v1.Settings.DevicesEntry.value:type_name -> home.v1.Policy
-	1,  // 11: home.v1.Gateway.Inspect:input_type -> home.v1.Empty
-	1,  // 12: home.v1.Gateway.Watch:input_type -> home.v1.Empty
-	2,  // 13: home.v1.Gateway.Apply:input_type -> home.v1.Change
-	3,  // 14: home.v1.Gateway.SetState:input_type -> home.v1.Action
-	1,  // 15: home.v1.Gateway.LocalProfile:input_type -> home.v1.Empty
-	8,  // 16: home.v1.Gateway.Inspect:output_type -> home.v1.Status
-	8,  // 17: home.v1.Gateway.Watch:output_type -> home.v1.Status
-	8,  // 18: home.v1.Gateway.Apply:output_type -> home.v1.Status
-	8,  // 19: home.v1.Gateway.SetState:output_type -> home.v1.Status
-	4,  // 20: home.v1.Gateway.LocalProfile:output_type -> home.v1.LocalSettings
-	16, // [16:21] is the sub-list for method output_type
-	11, // [11:16] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	14, // 2: home.v1.LocalSettings.book:type_name -> home.v1.RouteBook
+	12, // 3: home.v1.Settings.devices:type_name -> home.v1.Settings.DevicesEntry
+	7,  // 4: home.v1.Settings.rules:type_name -> home.v1.Rule
+	13, // 5: home.v1.Settings.selections:type_name -> home.v1.Settings.SelectionsEntry
+	9,  // 6: home.v1.Status.devices:type_name -> home.v1.Device
+	10, // 7: home.v1.Status.events:type_name -> home.v1.Event
+	11, // 8: home.v1.Status.ports:type_name -> home.v1.Port
+	15, // 9: home.v1.Status.traffic:type_name -> home.v1.Traffic
+	5,  // 10: home.v1.Status.config:type_name -> home.v1.Settings
+	6,  // 11: home.v1.Settings.DevicesEntry.value:type_name -> home.v1.Policy
+	1,  // 12: home.v1.Gateway.Inspect:input_type -> home.v1.Empty
+	1,  // 13: home.v1.Gateway.Watch:input_type -> home.v1.Empty
+	2,  // 14: home.v1.Gateway.Apply:input_type -> home.v1.Change
+	3,  // 15: home.v1.Gateway.SetState:input_type -> home.v1.Action
+	1,  // 16: home.v1.Gateway.LocalProfile:input_type -> home.v1.Empty
+	8,  // 17: home.v1.Gateway.Inspect:output_type -> home.v1.Status
+	8,  // 18: home.v1.Gateway.Watch:output_type -> home.v1.Status
+	8,  // 19: home.v1.Gateway.Apply:output_type -> home.v1.Status
+	8,  // 20: home.v1.Gateway.SetState:output_type -> home.v1.Status
+	4,  // 21: home.v1.Gateway.LocalProfile:output_type -> home.v1.LocalSettings
+	17, // [17:22] is the sub-list for method output_type
+	12, // [12:17] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }

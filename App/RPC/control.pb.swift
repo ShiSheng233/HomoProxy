@@ -130,9 +130,20 @@ nonisolated struct HP_LocalSettings: Sendable {
 
   var revision: Int64 = 0
 
+  var book: HP_RouteBook {
+    get {_book ?? HP_RouteBook()}
+    set {_book = newValue}
+  }
+  /// Returns true if `book` has been explicitly set.
+  var hasBook: Bool {self._book != nil}
+  /// Clears the value of `book`. Subsequent reads from it will return its default value.
+  mutating func clearBook() {self._book = nil}
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
+
+  fileprivate var _book: HP_RouteBook? = nil
 }
 
 nonisolated struct HP_Settings: Sendable {
@@ -492,7 +503,7 @@ nonisolated extension HP_Action.Operation: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".LocalSettings"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}config\0\u{1}lan\0\u{1}revision\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}config\0\u{1}lan\0\u{1}revision\0\u{1}book\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -503,12 +514,17 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 1: try { try decoder.decodeSingularStringField(value: &self.config) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.lan) }()
       case 3: try { try decoder.decodeSingularInt64Field(value: &self.revision) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._book) }()
       default: break
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.config.isEmpty {
       try visitor.visitSingularStringField(value: self.config, fieldNumber: 1)
     }
@@ -518,6 +534,9 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
     if self.revision != 0 {
       try visitor.visitSingularInt64Field(value: self.revision, fieldNumber: 3)
     }
+    try { if let v = self._book {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -525,6 +544,7 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.config != rhs.config {return false}
     if lhs.lan != rhs.lan {return false}
     if lhs.revision != rhs.revision {return false}
+    if lhs._book != rhs._book {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

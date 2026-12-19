@@ -61,14 +61,15 @@ func (s *Server) otherServer(src netip.Addr, p []byte) {
 
 func (s *Server) dhcp(out *Result, m MAC, src netip.Addr, p []byte, now time.Time) {
 	q, ok := decodeDHCP(p, 1)
-	if !ok || q.mac != m || q.mac == s.cfg.MAC {
+	if !ok || q.mac != m || q.mac == s.cfg.MAC || s.local.MACs[m] || s.hostIP(src) ||
+		(len(q.clientID) == 7 && q.clientID[0] == 1 && s.local.MACs[MAC(q.clientID[1:])]) {
 		return
 	}
 	if src.IsUnspecified() {
 		if q.ciaddr.IsValid() {
 			return
 		}
-	} else if q.ciaddr != src || !usable(s.cfg.Prefix, src) || src == s.cfg.VM || src == s.cfg.Router || src == s.cfg.Host {
+	} else if q.ciaddr != src || !usable(s.cfg.Prefix, src) || src == s.cfg.VM || src == s.cfg.Router {
 		return
 	}
 	if q.server.IsValid() && q.server != s.cfg.VM {
@@ -149,7 +150,7 @@ func (s *Server) identityAvailable(q dhcpMessage, now time.Time) bool {
 }
 
 func (s *Server) available(mac MAC, ip netip.Addr, now time.Time) bool {
-	if !ip.Is4() || s.protected[ip] || now.Before(s.declined[ip]) {
+	if !ip.Is4() || s.protected[ip] || s.hostIP(ip) || s.local.MACs[mac] || now.Before(s.declined[ip]) {
 		return false
 	}
 	if fixed := s.cfg.Policies[mac].Fixed; fixed.IsValid() {

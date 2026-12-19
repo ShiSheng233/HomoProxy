@@ -78,13 +78,13 @@ func (s *Server) maintainIPv6(out *Result, now time.Time) {
 		out.Frames = append(out.Frames, s.icmp6(multicastMAC(allRouters), s.linkLocal, allRouters, 255, rs))
 	}
 	for m, c := range s.clients {
-		if !s.cfg.Policies[m].Managed {
+		if !s.cfg.Policies[m].Managed || s.local.MACs[m] {
 			continue
 		}
 		if !c.linkLocal.IsValid() {
 			// An address observed only during DAD or loaded from disk is
 			// just a hint. Confirm it with the same MAC before sending RA.
-			if c.hint.IsLinkLocalUnicast() && !now.Before(c.checkAt) {
+			if c.hint.IsLinkLocalUnicast() && !s.hostIP(c.hint) && !now.Before(c.checkAt) {
 				out.Frames = append(out.Frames, s.ndQuery(m, c.hint, false))
 				c.checkAt = now.Add(time.Minute)
 			}
@@ -119,7 +119,8 @@ func (s *Server) ra(m MAC, dst netip.Addr, lifetime uint16) []byte {
 }
 
 func (s *Server) advertise(out *Result, m MAC, c *client, now time.Time) {
-	if c == nil || !s.ipv6Ready || !s.cfg.Policies[m].Managed || !c.linkLocal.IsLinkLocalUnicast() {
+	if c == nil || !s.ipv6Ready || !s.cfg.Policies[m].Managed || !c.linkLocal.IsLinkLocalUnicast() ||
+		s.local.MACs[m] || s.hostIP(c.linkLocal) {
 		return
 	}
 	if n := s.neighbors[c.linkLocal]; n.mac != m || !now.Before(n.expires) {
@@ -136,7 +137,8 @@ func (s *Server) withdraw(out *Result, m MAC, c *client) {
 	if c.lastRA.IsZero() {
 		return
 	}
-	if c.linkLocal.IsLinkLocalUnicast() && s.neighbors[c.linkLocal].mac == m {
+	if c.linkLocal.IsLinkLocalUnicast() && s.neighbors[c.linkLocal].mac == m &&
+		!s.local.MACs[m] && !s.hostIP(c.linkLocal) {
 		out.Frames = append(out.Frames, s.ra(m, c.linkLocal, 0))
 	}
 	c.lastRA = time.Time{}
@@ -163,6 +165,7 @@ func (s *Server) ipv6(out *Result, m, d MAC, in []byte, now time.Time) {
 		return
 	}
 	if !s.ipv6Ready || d != s.cfg.MAC || !s.cfg.Policies[m].Managed || !validV6Source(src) ||
+		s.local.MACs[m] || s.hostIP(src) || s.hostIP(dst) ||
 		src == s.linkLocal || src == s.dns6 || !validV6Source(dst) {
 		return
 	}
@@ -264,6 +267,9 @@ func (s *Server) ndp(out *Result, m MAC, src, dst netip.Addr, p []byte, now time
 		}
 		s.conflict6 = m
 		s.ipv6Ready = false
+		return
+	}
+	if s.local.MACs[m] || s.hostIP(src) || s.hostIP(target) {
 		return
 	}
 	if p[0] == routerAdvertisement {

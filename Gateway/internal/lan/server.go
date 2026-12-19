@@ -40,6 +40,7 @@ type Server struct {
 	dns6      netip.Addr
 	mu        sync.Mutex
 	cfg       Config
+	local     HostIdentity
 	linkLocal netip.Addr
 	broadcast netip.Addr
 	stopped   bool
@@ -221,6 +222,9 @@ func (s *Server) Configure(c Config, now time.Time) (Result, error) {
 		return out, errors.New("gateway is stopped")
 	}
 	if err := Validate(c); err != nil {
+		return out, err
+	}
+	if err := s.local.Validate(c); err != nil {
 		return out, err
 	}
 	old := s.cfg
@@ -455,6 +459,9 @@ func (s *Server) gc(out *Result, now time.Time) {
 }
 
 func (s *Server) touch(mac MAC, now time.Time) *client {
+	if s.local.MACs[mac] {
+		return nil
+	}
 	c := s.clients[mac]
 	if c == nil {
 		if len(s.clients) >= maxDevices {
@@ -470,8 +477,11 @@ func (s *Server) touch(mac MAC, now time.Time) *client {
 // learn never replaces a live owner merely because another Ethernet source
 // claimed its address. A return path exists only after a managed IP packet.
 func (s *Server) learn(mac MAC, ip netip.Addr, routed bool, now time.Time) bool {
+	if s.local.MACs[mac] || s.hostIP(ip) {
+		return false
+	}
 	if ip.Is4() {
-		if !usable(s.cfg.Prefix, ip) || ip == s.cfg.Host || ip == s.cfg.VM || ip == s.cfg.Router {
+		if !usable(s.cfg.Prefix, ip) || ip == s.cfg.VM || ip == s.cfg.Router {
 			return false
 		}
 		if owner := s.allocated[ip]; owner.Valid() && owner != mac {

@@ -191,6 +191,7 @@ func (s *Server) ipv4(out *Result, m, d MAC, in []byte, now time.Time) {
 		}
 	}
 	if !s.bound || d != s.cfg.MAC || !s.cfg.Policies[m].Managed ||
+		s.local.MACs[m] || s.hostIP(src) || s.hostIP(dst) ||
 		!dst.IsGlobalUnicast() || dst == s.broadcast {
 		return
 	}
@@ -270,6 +271,7 @@ func (s *Server) Owns(ip netip.Addr, mac MAC, now time.Time) bool {
 func (s *Server) routedOwner(dst netip.Addr, expected MAC, now time.Time) (MAC, bool) {
 	n, ok := s.neighbors[dst]
 	if !ok || !n.routed || !now.Before(n.expires) || !s.cfg.Policies[n.mac].Managed ||
+		s.local.MACs[n.mac] || s.hostIP(dst) ||
 		(expected != (MAC{}) && expected != n.mac) {
 		return MAC{}, false
 	}

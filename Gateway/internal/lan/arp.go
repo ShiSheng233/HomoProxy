@@ -70,6 +70,9 @@ func (s *Server) arp(out *Result, mac MAC, p []byte, now time.Time) {
 	if owner := s.tentative[claimed]; owner.Valid() && owner != mac {
 		s.collision(out, owner, claimed, now)
 	}
+	if s.local.MACs[mac] || s.hostIP(src) {
+		return
+	}
 	if !probe && usable(s.cfg.Prefix, src) {
 		s.learn(mac, src, false, now)
 	}

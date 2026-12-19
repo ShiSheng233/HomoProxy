@@ -1,0 +1,92 @@
+import AppKit
+import UserNotifications
+
+@MainActor final class LogScreen: Screen {
+    private var last: [HP_Event] = []
+    override func render(force: Bool) {
+        let events = model.status.events
+        guard force || events != last else { return }
+        last = events
+        let notify = ActionButton("开启通知",symbol:"bell") {
+            Task {
+                do {
+                    if try await !UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]) {
+                        UI.message("请在系统设置中允许 HomoProxy 通知。")
+                    }
+                } catch { UI.message("无法开启通知。") }
+            }
+        }
+        let guide = ActionButton("恢复原路由") {
+            let alert = NSAlert()
+            alert.messageText = "恢复原路由"
+            alert.informativeText = "1. 停止家庭服务。Mac 已离线时可跳过。\n2. 在主路由器上恢复 DHCP，注意避开仍在使用的地址。\n3. 在设备上重新连接网络，检查网关和 DNS。\n4. Mac 恢复后，确认只有主路由器在分配地址。"
+            alert.addButton(withTitle:"好")
+            alert.addButton(withTitle:"拷贝指南")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(alert.informativeText,forType:.string)
+            }
+        }
+        let link = UI.row([UI.title("故障记录"),UI.spacer(),guide,notify])
+        var rows = [NSView]()
+        for e in events.prefix(80) {
+            let icon = UI.symbol(e.level == "info" ? "info.circle" : "exclamationmark.triangle",tint:e.level == "info" ? .secondaryLabelColor : .systemOrange)
+            let text = NSTextField(wrappingLabelWithString:e.message); text.isSelectable = true
+            let time = UI.text(formatTime(e.time),12,.regular,.secondaryLabelColor)
+            time.setContentCompressionResistancePriority(.required,for:.horizontal)
+            if !rows.isEmpty { rows.append(UI.separator()) }
+            rows.append(UI.row([icon,UI.text(e.category,12,.medium).fixedWidth(70),text,UI.spacer(),time]))
+        }
+        if rows.isEmpty { rows.append(UI.text("暂无记录",13,.regular,.secondaryLabelColor)) }
+        display([link,UI.card(rows)])
+    }
+}
+
+@MainActor final class ConnectionsScreen: Screen, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    private let search = NSSearchField()
+    private let scope = NSSegmentedControl(labels:["网关","本机"], trackingMode:.selectOne,target:nil,action:nil)
+    private let table = NSTableView()
+    private var flows = [HP_Flow]()
+    private let count = UI.text("",12,.regular,.secondaryLabelColor)
+    override func loadView() {
+        super.loadView()
+        search.placeholderString = "搜索地址、域名或节点"
+        search.delegate = self
+        scope.target = self; scope.action = #selector(filter); scope.selectedSegment = 0
+        let box = NSScrollView()
+        box.hasVerticalScroller = true; box.hasHorizontalScroller = true
+        for (title,width) in [("来源",128.0),("目标",206),("类型",60),("出口",110),("下载",88),("上传",88),("状态",68)] {
+            let c = NSTableColumn(identifier:.init(title))
+            c.title = title; c.width = width; c.minWidth = 52
+            table.addTableColumn(c)
+        }
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.usesAlternatingRowBackgroundColors = true
+        table.rowHeight = 25
+        table.delegate = self; table.dataSource = self
+        box.documentView = table
+        display([UI.row([scope,search,count]),box.fixedHeight(432)])
+        filter()
+    }
+    override func render(force: Bool) { filter() }
+    func controlTextDidChange(_ obj: Notification) { filter() }
+    @objc private func filter() {
+        let source = scope.selectedSegment == 1 ? model.localTraffic : model.status.traffic
+        let q = search.stringValue.trimmed
+        flows = source.connections.filter { f in
+            q.isEmpty || [f.source,f.domain,f.destination,f.outbound].contains { $0.localizedCaseInsensitiveContains(q) }
+        }
+        count.stringValue = "\(flows.count) 条"
+        table.reloadData()
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { flows.count }
+    func tableView(_ tableView: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? {
+        guard flows.indices.contains(row), let tc else { return nil }
+        let f = flows[row]
+        let values = [f.source,f.domain.isEmpty ? f.destination : f.domain,f.network.uppercased(),f.outbound,
+                      formatBytes(f.downloadBytes),formatBytes(f.uploadBytes),f.active ? "活动" : "结束"]
+        let v = UI.text(values[tableView.column(withIdentifier:tc.identifier)],12)
+        v.toolTip = f.destination + "\n" + formatTime(f.startedAt)
+        return v
+    }
+}

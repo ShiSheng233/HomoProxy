@@ -25,7 +25,7 @@ struct GatewaySettings: Codable, Equatable {
 
     var networkKey: String { [port, host, String(prefix), router, vm].joined(separator: "/") }
     func validated() throws -> GatewaySettings {
-        guard !port.isEmpty, (8...30).contains(prefix) else {
+        guard !port.isEmpty, (8...29).contains(prefix) else {
             throw Validation.message("请指定有线网口和正确的子网前缀。")
         }
         let value = try IPv4(host).value
@@ -124,7 +124,7 @@ struct VendorIndex {
     }
     func vendor(_ mac: String) -> String {
         guard let address = HardwareAddress.canonical(mac) else { return "未知设备" }
-        if HardwareAddress.locallyAdministered(address) { return "本地地址 · 可能为私有地址" }
+        if HardwareAddress.locallyAdministered(address) { return "可能为私有地址" }
         let hex = address.replacingOccurrences(of: ":", with: "")
         for length in [9, 7, 6] {
             if let vendor = entries[String(hex.prefix(length))] { return vendor }

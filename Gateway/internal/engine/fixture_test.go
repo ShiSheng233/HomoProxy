@@ -138,6 +138,12 @@ func newFixture(t *testing.T) *fixture {
 
 func newPacketFixture(t *testing.T, create func(func([]byte) error) *Engine, config string) *fixture {
 	t.Helper()
+	return newWiredFixture(t, create, config, (*Engine).Input)
+}
+
+// Tests can insert an Ethernet link on the client-to-engine path.
+func newWiredFixture(t *testing.T, create func(func([]byte) error) *Engine, config string, deliver func(*Engine, []byte) error) *fixture {
+	t.Helper()
 	link := channel.New(256, 1500, "")
 	client, err := tun.NewGVisorStack(link)
 	if err != nil {
@@ -165,7 +171,7 @@ func newPacketFixture(t *testing.T, create func(func([]byte) error) *Engine, con
 			}
 			view := pkt.ToView()
 			pkt.DecRef()
-			_ = e.Input(view.AsSlice())
+			_ = deliver(e, view.AsSlice())
 			view.Release()
 		}
 	}()

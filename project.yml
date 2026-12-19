@@ -60,10 +60,19 @@ targets:
       - path: Resources
         buildPhase: resources
     settings:
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Configs/App.Debug.entitlements
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_STYLE: Automatic
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Configs/App.Release.entitlements
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Developer ID Application
+          PROVISIONING_PROFILE_SPECIFIER: "$(HOMOPROXY_APP_DISTRIBUTION_PROFILE)"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy
         INFOPLIST_FILE: Configs/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Configs/App.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
     postBuildScripts:
       - name: Embed gateway service
@@ -82,12 +91,21 @@ targets:
       - package: swift-log
         product: Logging
     settings:
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Configs/Tunnel.Debug.entitlements
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_STYLE: Automatic
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Configs/Tunnel.Release.entitlements
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Developer ID Application
+          PROVISIONING_PROFILE_SPECIFIER: "$(HOMOPROXY_TUNNEL_DISTRIBUTION_PROFILE)"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy.tunnel
         PRODUCT_NAME: dev.shisheng.homoproxy.tunnel
         PRODUCT_MODULE_NAME: HomoTunnel
         INFOPLIST_FILE: Configs/Tunnel.plist
-        CODE_SIGN_ENTITLEMENTS: Configs/Tunnel.entitlements
         SKIP_INSTALL: YES
         SWIFT_OBJC_BRIDGING_HEADER: SystemExtension/BridgingHeader.h
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build"

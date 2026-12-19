@@ -46,10 +46,12 @@ check(bundle_id in launch["AssociatedBundleIdentifiers"], "后台服务缺少所
 check(plugin["NetworkExtension"]["NEProviderClasses"]["com.apple.networkextension.packet-tunnel"] ==
       "HomoTunnel.PacketTunnelProvider", "未注册本机代理")
 for name in ("App", "Tunnel"):
-    caps = plist(root / "Configs" / (name + ".entitlements"))
-    check("packet-tunnel-provider-systemextension" in caps["com.apple.developer.networking.networkextension"],
-          f"{name} 缺少扩展权限声明")
-    check("$(TeamIdentifierPrefix)" + bundle_id in caps["com.apple.security.application-groups"], "应用组不匹配")
+    for config, expected in (("Debug", "packet-tunnel-provider"),
+                             ("Release", "packet-tunnel-provider-systemextension")):
+        caps = plist(root / "Configs" / (name + "." + config + ".entitlements"))
+        check(caps["com.apple.developer.networking.networkextension"] == [expected],
+              f"{name} {config} 网络扩展权限不符")
+        check("$(TeamIdentifierPrefix)" + bundle_id in caps["com.apple.security.application-groups"], "应用组不匹配")
 for binary in (contents / "MacOS" / info["CFBundleExecutable"],
                app / launch["BundleProgram"], extension / "MacOS" / plugin["CFBundleExecutable"]):
     validate_macho(binary)

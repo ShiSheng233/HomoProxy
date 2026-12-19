@@ -1,2 +1,6 @@
 // Copy to Signing.local.xcconfig and set your Apple Developer Team ID.
 DEVELOPMENT_TEAM = YOUR_TEAM_ID
+
+// Only needed for a Developer ID archive intended for the Homebrew tap.
+// HOMOPROXY_APP_DISTRIBUTION_PROFILE = <app profile name>
+// HOMOPROXY_TUNNEL_DISTRIBUTION_PROFILE = <extension profile name>

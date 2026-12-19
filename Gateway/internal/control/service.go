@@ -292,6 +292,7 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 		return nil, bad(sanitized(err.Error()))
 	}
 	input.Local = false
+	input.DynamicNeighbors = true
 	// Offline gateway validation needs a temporary ULA. A real session
 	// always compiles again using the address of the actual VM interface.
 	if cfg.Ipv6 {

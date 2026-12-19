@@ -89,6 +89,8 @@ type uplink struct {
 	profile string
 }
 
+var errNeighborUpdate = errors.New("设备地址更新失败，已阻止新地址的流量")
+
 func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save func(lan.State) error) (*session, error) {
 	l, err := p.open(c.Config.Port)
 	if err != nil {
@@ -324,6 +326,9 @@ func (s *session) send(d datagram) {
 		if err := s.update(s.change, owners, routes[ip].Valid()); err != nil {
 			s.remapAt = s.plat.now().Add(3 * time.Second)
 			s.fault = "设备规则未生效，已阻止错误分流"
+			if errors.Is(err, errNeighborUpdate) {
+				s.fault = errNeighborUpdate.Error()
+			}
 			return
 		}
 		if !s.lan.Owns(ip, d.mac, s.plat.now()) {
@@ -377,6 +382,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 		input = *physical
 	}
 	input.MTU, input.Sources = s.link.MTU(), sources
+	input.DynamicNeighbors = true
 	if c.Config.Ipv6 {
 		input.DNS6 = lan.DNS6(s.link.MAC())
 	}
@@ -393,21 +399,26 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 				break
 			}
 		}
-		// Keep unrelated connections alive when the only difference is the
-		// choice in one selector. Worker checks the same invariant again.
-		if !rotate && ((conf == old.profile && !proto.Equal(old.book, book)) || (maps.Equal(owners, prior) && engine.CanSwitchSelector(old.profile, conf))) {
-			if err := old.StartTraced(conf, book); err != nil {
-				return errors.New("节点切换失败，已保留原选择")
+		// Additive address changes can update the active neighbor table
+		// without replacing existing TCP/UDP sessions. Never extend the
+		// reverse map until the worker accepts that exact table. Recycled
+		// or removed addresses still require a new generation above.
+		sameProfile, sameOwners := conf == old.profile, maps.Equal(owners, prior)
+		if !rotate && (sameProfile || sameOwners && engine.CanSwitchSelector(old.profile, conf)) {
+			if !sameProfile || !proto.Equal(old.book, book) {
+				if err := old.StartTraced(conf, book); err != nil {
+					if !sameProfile {
+						return errors.New("节点切换失败，已保留原选择")
+					}
+					if !maps.Equal(old.book.GetNeighbors(), book.GetNeighbors()) {
+						return errNeighborUpdate
+					}
+					return errors.New("分流规则说明更新失败，已保留原记录")
+				}
+				old.profile = conf
+				old.book = book
 			}
-			old.profile = conf
-			old.book = book
-			old.routes.Store(&owners)
-			s.fault = ""
-			s.remapAt = time.Time{}
-			return nil
-		}
-		if !rotate && conf == old.profile {
-			if !maps.Equal(owners, prior) {
+			if !sameOwners {
 				old.routes.Store(&owners)
 			}
 			s.fault = ""

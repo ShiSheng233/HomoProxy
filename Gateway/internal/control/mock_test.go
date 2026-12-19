@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 // No test in this suite constructs the native platform. The only transport is
@@ -82,10 +83,12 @@ type rpcWorker struct {
 	once    sync.Once
 	running atomic.Bool
 	node    string
+	book    atomic.Pointer[api.RouteBook]
 }
 
 func (w *rpcWorker) Check(config string) error {
 	w.lab.checks.Add(1)
+	w.lab.lastCheck.Store(&config)
 	if w.lab.rejectCheck.Load() || !strings.Contains(config, `"stack":"gvisor"`) {
 		return errors.New(rpcSecret)
 	}
@@ -102,6 +105,7 @@ func (w *rpcWorker) StartTraced(config string, book *api.RouteBook) error {
 	if strings.Contains(config, `"final":"alternate"`) {
 		w.node = "alternate"
 	}
+	w.book.Store(proto.CloneOf(book))
 	w.running.Store(true)
 	w.lab.current.Store(w)
 	return nil
@@ -131,6 +135,7 @@ type rpcLab struct {
 	current     atomic.Pointer[rpcWorker]
 	opens       atomic.Int64
 	checks      atomic.Int64
+	lastCheck   atomic.Pointer[string]
 	workers     atomic.Int64
 }
 

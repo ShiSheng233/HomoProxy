@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -43,6 +44,19 @@ func sessChange() *pb.Change {
 		},
 		SingBox: `{"outbounds":[{"type":"direct","tag":"blue"},{"type":"direct","tag":"green"}],"route":{"final":"blue"}}`,
 	}
+}
+
+// DNS can match a client before route-level neighbor lookup. These
+// profiles intentionally retain the static source-CIDR replacement path.
+func sessMACDNS() *pb.Change {
+	c := sessChange()
+	c.SingBox = `{
+		"outbounds":[{"type":"direct","tag":"blue"},{"type":"direct","tag":"green"}],
+		"dns":{"servers":[{"type":"udp","tag":"home","server":"192.0.2.53"}],
+		       "rules":[{"source_mac_address":["` + sessA.String() + `"],"server":"home"}]},
+		"route":{"final":"blue"}
+	}`
+	return c
 }
 
 // The process and Ethernet boundary are both memory-only. In particular no
@@ -147,10 +161,13 @@ type sessProcess struct {
 	reject     bool
 	startHook  func()
 	config     string
+	book       *api.RouteBook
+	updates    atomic.Int32
 }
 
 func (*sessProcess) Check(string) error { return nil }
 func (p *sessProcess) StartTraced(config string, book *api.RouteBook) error {
+	p.updates.Add(1)
 	if book == nil || len(book.Rules) < 2 {
 		return errors.New("missing rule index")
 	}
@@ -161,6 +178,7 @@ func (p *sessProcess) StartTraced(config string, book *api.RouteBook) error {
 		return errors.New("failed to start")
 	}
 	p.config = config
+	p.book = proto.CloneOf(book)
 	return nil
 }
 func (p *sessProcess) Input(b []byte) error {
@@ -302,6 +320,7 @@ func sessCheckRule(t *testing.T, p *sessProcess, ip netip.Addr, want string) {
 		Route struct {
 			Rules []struct {
 				Source   []string `json:"source_ip_cidr"`
+				MAC      []string `json:"source_mac_address"`
 				Outbound string   `json:"outbound"`
 			} `json:"rules"`
 		} `json:"route"`
@@ -310,8 +329,10 @@ func sessCheckRule(t *testing.T, p *sessProcess, ip netip.Addr, want string) {
 		t.Fatal(err)
 	}
 	var found []string
+	mac := p.book.GetNeighbors()[ip.String()]
 	for _, rule := range parsed.Route.Rules {
-		if slices.Contains(rule.Source, netip.PrefixFrom(ip, ip.BitLen()).String()) {
+		if slices.Contains(rule.Source, netip.PrefixFrom(ip, ip.BitLen()).String()) ||
+			mac != "" && slices.Contains(rule.MAC, mac) {
 			found = append(found, rule.Outbound)
 		}
 	}
@@ -322,6 +343,10 @@ func sessCheckRule(t *testing.T, p *sessProcess, ip netip.Addr, want string) {
 
 func TestSessionFirstPacketAndReplyBothFamilies(t *testing.T) {
 	s, l := sessReady(t, sessChange(), lan.State{})
+	first := sessCurrent(s)
+	if !strings.Contains(first.config, `"source_mac_address"`) || len(first.book.GetNeighbors()) != 0 {
+		t.Fatal("device rules must exist before the first address is learned")
+	}
 	for _, tc := range []struct {
 		m        lan.MAC
 		src, dst string
@@ -342,6 +367,9 @@ func TestSessionFirstPacketAndReplyBothFamilies(t *testing.T) {
 		}
 		s.send(d)
 		p := sessCurrent(s)
+		if p != first || p.book.GetNeighbors()[tc.src] != tc.m.String() {
+			t.Fatal("new address did not update the original worker before input")
+		}
 		sessExpectInput(t, p, frame[14:])
 		sessCheckRule(t, p, src, tc.policy)
 		reply := sessFrame(t, sessVM, tc.m, dst, src, tc.port, 55331, tc.tcp, nil)
@@ -356,23 +384,35 @@ func TestSessionFirstPacketAndReplyBothFamilies(t *testing.T) {
 			t.Fatal("accepted truncated reply")
 		}
 	}
-	if l.starts.Load() != 3 {
-		t.Fatalf("identical sources restarted the worker: %d", l.starts.Load())
+	if l.starts.Load() != 1 || first.updates.Load() != 3 {
+		t.Fatalf("expected one start and two in-place updates, got %d starts and %d installs", l.starts.Load(), first.updates.Load())
 	}
 }
 
 func TestSessionAddressTransferAndDelayedReplies(t *testing.T) {
+	t.Run("plain gateway", func(t *testing.T) { sessTransfer(t, false) })
+	t.Run("dynamic device policies", func(t *testing.T) { sessTransfer(t, true) })
+}
+
+func sessTransfer(t *testing.T, dynamic bool) {
 	c := sessChange()
-	// No device overrides. The compiled JSON stays equal when the lease
-	// changes owner, so session identity must still isolate late responses.
-	for _, d := range c.Config.Devices {
-		d.Outbound = ""
+	// Both profiles keep the same JSON when the lease changes owner.
+	// Session identity must still isolate late responses.
+	if !dynamic {
+		for _, d := range c.Config.Devices {
+			d.Outbound = ""
+		}
 	}
 	s, l := sessReady(t, c, sessLease())
 	src, dst := sessAIP, sessIP("203.0.113.77")
 	a := sessFrame(t, sessA, sessVM, src, dst, 42000, 443, true, nil)
 	b := sessFrame(t, sessB, sessVM, src, dst, 42000, 443, true, nil)
 	initial := sessCurrent(s)
+	if dynamic {
+		sessCheckRule(t, initial, src, "blue")
+	} else if len(initial.book.GetNeighbors()) != 0 {
+		t.Fatal("a profile without MAC rules was given a neighbor list")
+	}
 	late := sessFrame(t, sessVM, sessA, dst, src, 443, 42000, true, nil)
 	_ = initial.write(late[14:])
 	if len(l.frames) != 0 {
@@ -396,8 +436,17 @@ func TestSessionAddressTransferAndDelayedReplies(t *testing.T) {
 	}
 	s.send(fresh)
 	current := sessCurrent(s)
-	if initial == current || initial.closeCount.Load() != 1 {
+	if initial == current || initial.closeCount.Load() != 1 || initial.config != current.config {
 		t.Fatal("ownership transfer reused the old worker")
+	}
+	if dynamic {
+		sessCheckRule(t, current, src, "green")
+		if current.book.GetNeighbors()[src.String()] != sessB.String() ||
+			initial.book.GetNeighbors()[src.String()] != sessA.String() {
+			t.Fatal("old and new owners did not retain separate neighbor tables")
+		}
+	} else if len(current.book.GetNeighbors()) != 0 {
+		t.Fatal("a plain gateway retained device metadata across a transfer")
 	}
 	sessExpectInput(t, current, b[14:])
 	_ = initial.write(late[14:])
@@ -572,8 +621,11 @@ func TestSessionCongestionDoesNotBlockLeaseRenewal(t *testing.T) {
 }
 
 func TestSessionFailedRemapBacksOffOnlyUnmappedTraffic(t *testing.T) {
-	s, l := sessReady(t, sessChange(), sessLease())
+	s, l := sessReady(t, sessMACDNS(), sessLease())
 	before := sessCurrent(s)
+	if len(before.book.GetNeighbors()) != 0 || !strings.Contains(before.config, `"source_ip_cidr"`) {
+		t.Fatal("MAC-based DNS must retain explicit address expansion")
+	}
 	dst := sessIP("203.0.113.77")
 	src := sessIP("192.168.73.60")
 	known := sessFrame(t, sessA, sessVM, sessAIP, dst, 40001, 443, true, nil)
@@ -608,7 +660,7 @@ func TestSessionFailedRemapBacksOffOnlyUnmappedTraffic(t *testing.T) {
 func TestSessionLinkFailureOrShutdownDuringRemap(t *testing.T) {
 	for _, mode := range []string{"storage failure", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
-			s, l := sessReady(t, sessChange(), sessLease())
+			s, l := sessReady(t, sessMACDNS(), sessLease())
 			src, dst := sessIP("192.168.73.50"), sessIP("198.51.100.33")
 			frame := sessFrame(t, sessB, sessVM, src, dst, 30000, 443, false, nil)
 			renew := sessRenew(t)
@@ -642,7 +694,7 @@ func TestSessionLinkFailureOrShutdownDuringRemap(t *testing.T) {
 }
 
 func TestSessionBlockedReloadDoesNotDelayDHCP(t *testing.T) {
-	s, l := sessReady(t, sessChange(), sessLease())
+	s, l := sessReady(t, sessMACDNS(), sessLease())
 	src, dst := sessIP("192.168.73.60"), sessIP("203.0.113.35")
 	frame := sessFrame(t, sessB, sessVM, src, dst, 54000, 80, true, nil)
 	packet := sessQueue(t, s, frame)

@@ -367,8 +367,17 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 	}
 	if s.live != nil && a.Operation != pb.Action_START {
 		// A stop or pause must remain possible even if the port disappeared.
-		if err := s.scan(true); err != nil && a.Operation == pb.Action_ENABLE_DHCP {
-			return nil, bad(err.Error())
+		if err := s.scan(true); err != nil {
+			if a.Operation == pb.Action_ENABLE_DHCP {
+				return nil, bad(err.Error())
+			}
+			if a.Operation == pb.Action_PAUSE_DHCP {
+				// The port went away between the last snapshot and this
+				// request. Retire it, keeping only gateway retry intent.
+				s.stop()
+				s.failure = err.Error()
+				s.retryAt = s.platform.now().Add(12 * time.Second)
+			}
 		}
 	}
 	old := s.state
@@ -389,7 +398,7 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 		s.record("info", "网关", "已停止家庭服务")
 	case pb.Action_ENABLE_DHCP, pb.Action_PAUSE_DHCP:
 		enable := a.Operation == pb.Action_ENABLE_DHCP
-		if s.live == nil {
+		if enable && s.live == nil {
 			return nil, bad("请先启动 VM 网关")
 		}
 		if enable && (!a.Confirmed || !s.live.lan.Status(s.platform.now()).VMReady) {
@@ -445,7 +454,7 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 	if a.Operation == pb.Action_STOP {
 		s.stop()
 	}
-	if a.Operation == pb.Action_ENABLE_DHCP || a.Operation == pb.Action_PAUSE_DHCP {
+	if s.live != nil && (a.Operation == pb.Action_ENABLE_DHCP || a.Operation == pb.Action_PAUSE_DHCP) {
 		if err := s.live.configure(s.change, s.state.DHCP); err != nil {
 			s.state.DHCP = false
 			_ = s.store.disarm()
@@ -526,7 +535,7 @@ func (s *Server) Watch(_ *pb.Empty, stream grpc.ServerStreamingServer[pb.Status]
 
 func (s *Server) snapshot() *pb.Status {
 	s.scan(false)
-	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DhcpEnabled: s.state.DHCP,
+	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DesiredRunning: s.state.Enabled, DhcpEnabled: s.state.DHCP,
 		Fault: s.failure, LinkEpoch: s.epoch}
 	if s.change.Config != nil {
 		r.Config = proto.CloneOf(s.change.Config)

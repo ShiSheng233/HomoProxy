@@ -620,6 +620,8 @@ type Status struct {
 	RouterSeen     bool                   `protobuf:"varint,15,opt,name=router_seen,json=routerSeen,proto3" json:"router_seen,omitempty"`
 	DroppedPackets int64                  `protobuf:"varint,16,opt,name=dropped_packets,json=droppedPackets,proto3" json:"dropped_packets,omitempty"`
 	LinkEpoch      string                 `protobuf:"bytes,17,opt,name=link_epoch,json=linkEpoch,proto3" json:"link_epoch,omitempty"`
+	// Operator intent survives a temporary link loss until explicitly stopped.
+	DesiredRunning bool `protobuf:"varint,18,opt,name=desired_running,json=desiredRunning,proto3" json:"desired_running,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -771,6 +773,13 @@ func (x *Status) GetLinkEpoch() string {
 		return x.LinkEpoch
 	}
 	return ""
+}
+
+func (x *Status) GetDesiredRunning() bool {
+	if x != nil {
+		return x.DesiredRunning
+	}
+	return false
 }
 
 type Device struct {
@@ -1096,7 +1105,7 @@ const file_control_proto_rawDesc = "" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x1a\n" +
-	"\boutbound\x18\x04 \x01(\tR\boutbound\"\xae\x04\n" +
+	"\boutbound\x18\x04 \x01(\tR\boutbound\"\xd7\x04\n" +
 	"\x06Status\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -1119,7 +1128,8 @@ const file_control_proto_rawDesc = "" +
 	"routerSeen\x12'\n" +
 	"\x0fdropped_packets\x18\x10 \x01(\x03R\x0edroppedPackets\x12\x1d\n" +
 	"\n" +
-	"link_epoch\x18\x11 \x01(\tR\tlinkEpoch\"\xfb\x01\n" +
+	"link_epoch\x18\x11 \x01(\tR\tlinkEpoch\x12'\n" +
+	"\x0fdesired_running\x18\x12 \x01(\bR\x0edesiredRunning\"\xfb\x01\n" +
 	"\x06Device\x12\x10\n" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x12\x12\n" +

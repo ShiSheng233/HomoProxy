@@ -322,6 +322,12 @@ nonisolated struct HP_Status: @unchecked Sendable {
     set {_uniqueStorage()._linkEpoch = newValue}
   }
 
+  /// Operator intent survives a temporary link loss until explicitly stopped.
+  var desiredRunning: Bool {
+    get {_storage._desiredRunning}
+    set {_uniqueStorage()._desiredRunning = newValue}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -754,7 +760,7 @@ nonisolated extension HP_Rule: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Status"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}router_seen\0\u{3}dropped_packets\0\u{3}link_epoch\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}router_seen\0\u{3}dropped_packets\0\u{3}link_epoch\0\u{3}desired_running\0")
 
   fileprivate class _StorageClass {
     var _revision: Int64 = 0
@@ -774,6 +780,7 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     var _routerSeen: Bool = false
     var _droppedPackets: Int64 = 0
     var _linkEpoch: String = String()
+    var _desiredRunning: Bool = false
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -801,6 +808,7 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       _routerSeen = source._routerSeen
       _droppedPackets = source._droppedPackets
       _linkEpoch = source._linkEpoch
+      _desiredRunning = source._desiredRunning
     }
   }
 
@@ -836,6 +844,7 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         case 15: try { try decoder.decodeSingularBoolField(value: &_storage._routerSeen) }()
         case 16: try { try decoder.decodeSingularInt64Field(value: &_storage._droppedPackets) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._linkEpoch) }()
+        case 18: try { try decoder.decodeSingularBoolField(value: &_storage._desiredRunning) }()
         default: break
         }
       }
@@ -899,6 +908,9 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       if !_storage._linkEpoch.isEmpty {
         try visitor.visitSingularStringField(value: _storage._linkEpoch, fieldNumber: 17)
       }
+      if _storage._desiredRunning != false {
+        try visitor.visitSingularBoolField(value: _storage._desiredRunning, fieldNumber: 18)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -925,6 +937,7 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         if _storage._routerSeen != rhs_storage._routerSeen {return false}
         if _storage._droppedPackets != rhs_storage._droppedPackets {return false}
         if _storage._linkEpoch != rhs_storage._linkEpoch {return false}
+        if _storage._desiredRunning != rhs_storage._desiredRunning {return false}
         return true
       }
       if !storagesAreEqual {return false}

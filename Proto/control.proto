@@ -67,6 +67,8 @@ message Status {
   bool router_seen = 15;
   int64 dropped_packets = 16;
   string link_epoch = 17;
+  // Operator intent survives a temporary link loss until explicitly stopped.
+  bool desired_running = 18;
 }
 message Device {
   string mac = 1;

@@ -40,7 +40,8 @@ import UserNotifications
                 NSPasteboard.general.setString(alert.informativeText,forType:.string)
             }
         }
-        let link = UI.row([UI.title("故障记录"),UI.spacer(),guide,notify])
+        if titleActions.isEmpty { titleActions = [guide,notify] }
+        let link = UI.title("故障记录")
         var rows = [NSView]()
         for e in events.prefix(80) {
             let icon = UI.symbol(e.level == "info" ? "info.circle" : "exclamationmark.triangle",tint:e.level == "info" ? .secondaryLabelColor : .systemOrange)
@@ -70,23 +71,41 @@ import UserNotifications
         super.loadView()
         search.placeholderString = "搜索地址、域名或节点"
         search.delegate = self
-        scope.target = self; scope.action = #selector(filter); scope.selectedSegment = 0
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        search.widthAnchor.constraint(lessThanOrEqualToConstant:260).isActive = true
+        let width = search.widthAnchor.constraint(equalToConstant:260)
+        width.priority = .defaultHigh; width.isActive = true
+        scope.target = self; scope.action = #selector(changeScope); scope.selectedSegment = 0
         let box = NSScrollView()
+        box.scrollerStyle = .overlay
+        box.autohidesScrollers = true
+        box.drawsBackground = false
         box.hasVerticalScroller = true; box.hasHorizontalScroller = true
-        let columns: [(String, CGFloat)] = [("来源",114.0),("目标",164),("命中规则",94),("出口",94),("类型",50),("下载",86),("上传",86),("状态",55)]
+        let columns: [(String, CGFloat)] = [("来源",110),("目标",144),("命中规则",96),("出口",75),("类型",48),("下载",70),("上传",70),("状态",52)]
         for (title, width) in columns {
             let c = NSTableColumn(identifier:.init(title))
-            c.title = title; c.width = width; c.minWidth = 52
+            c.headerCell = FlowColumnHeader(textCell:title)
+            c.title = title; c.width = width; c.minWidth = max(50,width - 24)
             table.addTableColumn(c)
         }
-        table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.usesAlternatingRowBackgroundColors = true
-        table.rowHeight = 25
+        table.style = .plain
+        table.intercellSpacing = NSSize(width:0, height:2)
+        table.headerView?.frame.size.height = 32
+        table.selectionHighlightStyle = .none
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.usesAlternatingRowBackgroundColors = false; table.backgroundColor = .clear
+        table.rowHeight = 34
         table.delegate = self; table.dataSource = self
         table.target = self; table.doubleAction = #selector(inspect)
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 8; box.layer?.cornerCurve = .continuous; box.layer?.masksToBounds = true
         box.documentView = table
-        display([UI.row([scope,search,count,details]),box.fixedHeight(432)])
+        titleActions = [details]
+        display([UI.row([scope,search,UI.spacer(),count]),UI.card([box.fixedHeight(404)],padding:16)])
         filter()
+        if model.isPreview && !flows.isEmpty {
+            table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false)
+        }
     }
     override func render(force: Bool) { filter() }
     func controlTextDidChange(_ obj: Notification) { filter() }
@@ -98,7 +117,12 @@ import UserNotifications
         guard flows.indices.contains(row) else { return }
         presentAsSheet(TracePanel(flows[row]))
     }
-    @objc private func filter() {
+    @objc private func changeScope() {
+        table.deselectAll(nil)
+        filter()
+        table.enclosingScrollView?.contentView.revealContent(x:scope.selectedSegment == 1 ? 7 : -7)
+    }
+    private func filter() {
         let selection = flows.indices.contains(table.selectedRow) ? flows[table.selectedRow] : nil
         let source = scope.selectedSegment == 1 ? model.localTraffic : model.status.traffic
         let q = search.stringValue.trimmed
@@ -115,6 +139,7 @@ import UserNotifications
         } else { table.deselectAll(nil) }
         details.isEnabled = flows.indices.contains(table.selectedRow)
     }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { FlowRow() }
     func numberOfRows(in tableView: NSTableView) -> Int { flows.count }
     func tableView(_ tableView: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? {
         guard flows.indices.contains(row), let tc else { return nil }
@@ -122,9 +147,14 @@ import UserNotifications
         let trace = TraceViewModel(f)
         let values: [String] = [f.source,f.domain.isEmpty ? f.destination : f.domain,trace.rule,trace.final,f.network.uppercased(),
                       formatBytes(f.downloadBytes),formatBytes(f.uploadBytes),f.active ? "活动" : "结束"]
-        let v = UI.text(values[tableView.column(withIdentifier:tc.identifier)],12)
-        v.toolTip = trace.summary
-        return v
+        let index = tableView.column(withIdentifier:tc.identifier)
+        guard values.indices.contains(index) else { return nil }
+        let cell = (tableView.makeView(withIdentifier:tc.identifier,owner:nil) as? FlowCell) ?? FlowCell()
+        cell.identifier = tc.identifier
+        cell.value.stringValue = values[index]
+        cell.value.textColor = index == 7 ? (f.active ? .labelColor : .secondaryLabelColor) : .labelColor
+        cell.toolTip = trace.summary
+        return cell
     }
 }
 

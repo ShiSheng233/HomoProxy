@@ -11,7 +11,7 @@ import AppKit
     override func loadView() {
         let value = decision
         let flow = value.flow
-        let root = NSView()
+        let root = AmbientCanvas(page:.connections)
         view = root
         let title = UI.text("连接路径",19,.semibold)
         let copy = ActionButton("拷贝",symbol:"doc.on.doc") {
@@ -35,32 +35,37 @@ import AppKit
         if let condition = value.condition { facts.append(("匹配条件",UI.text(condition))) }
         for (_,field) in facts { field.toolTip = (field as? NSTextField)?.stringValue }
         let steps = value.steps.map { step -> NSView in
-            let item = UI.row([UI.symbol("arrow.turn.down.right",size:12),UI.text(step.name,13,.medium),
+            let item = UI.row([UI.symbol("arrow.turn.down.right",size:12).fixedWidth(18),UI.text(step.name,13,.medium),
                                UI.symbol("arrow.right",size:11,tint:.secondaryLabelColor),
                                UI.text(step.selected,13,.semibold),UI.spacer(),UI.text(step.reason,12,.regular,.secondaryLabelColor)])
             item.toolTip = "\(step.name) → \(step.selected)"
             return item
         }
-        var body: [NSView] = [UI.form(facts)]
-        if !steps.isEmpty {
+        let information = facts.map { title, field in
+            UI.row([UI.text(title,13,.regular,.secondaryLabelColor).fixedWidth(86),field,UI.spacer()],spacing:10)
+        }
+        var body: [NSView] = [UI.column(information, spacing:11)]
+        if !steps.isEmpty { body.append(UI.separator()) }
+        if steps.count <= 5 {
+            body.append(contentsOf:steps)
+        } else {
             let scroll = NSScrollView()
-            scroll.drawsBackground = false; scroll.hasVerticalScroller = true
+            scroll.drawsBackground = false; scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true; scroll.hasVerticalScroller = true
             let doc = Screen.Flipped()
             doc.translatesAutoresizingMaskIntoConstraints = false
-            doc.addPinned(UI.column(steps,spacing:12),inset:8)
+            doc.addPinned(UI.column(steps,spacing:12))
             scroll.documentView = doc
             doc.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor).isActive = true
             doc.topAnchor.constraint(equalTo:scroll.contentView.topAnchor).isActive = true
             doc.leadingAnchor.constraint(equalTo:scroll.contentView.leadingAnchor).isActive = true
-            body.append(UI.separator())
-            body.append(scroll.fixedHeight(min(162,CGFloat(steps.count)*31+16)))
+            body.append(scroll.fixedHeight(154))
         }
         body.append(UI.separator())
-        let endpoint = UI.text(value.final,14,.semibold,.controlAccentColor)
+        let endpoint = UI.text(value.final,14,.semibold,Page.connections.accent)
         endpoint.toolTip = value.final
-        body.append(UI.row([UI.symbol("checkmark.circle"),UI.text("最终出口"),UI.spacer(),endpoint]))
+        body.append(UI.row([UI.symbol("checkmark.circle").fixedWidth(18),UI.text("最终出口"),UI.spacer(),endpoint]))
         root.addPinned(UI.column([top,UI.card(body)],spacing:18),inset:22)
-        root.fixedWidth(530)
+        root.fixedWidth(480)
         preferredContentSize = root.fittingSize
     }
 }

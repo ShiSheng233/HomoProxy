@@ -16,6 +16,17 @@ import AppKit
         point = (now, traffic.downloadBytes, traffic.uploadBytes)
         needsDisplay = true
     }
+    #if DEBUG
+    func populatePreview() {
+        values = (0..<60).map { n in
+            let x = Double(n)
+            let download = 18 + 26 * abs(sin(x / 5)) + (n % 9 == 0 ? 23 : 0)
+            let upload = 6 + 5 * abs(cos(x / 4))
+            return (download * 1024, upload * 1024)
+        }
+        needsDisplay = true
+    }
+    #endif
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 1, dy: 4)
         NSColor.separatorColor.withAlphaComponent(0.55).setStroke()
@@ -55,7 +66,7 @@ import AppKit
     private let numbers = (0..<3).map { _ in UI.text("—", 22, .semibold, mono: true) }
     private let addresses = (0..<3).map { _ in UI.text("—", 14, .medium, mono: true) }
     private let serviceStates = (0..<4).map { _ in UI.text("",13,.medium,.secondaryLabelColor) }
-    private lazy var local = ActionButton("") { NSApp.manager.toggleTunnel() }
+    private lazy var local = ActionButton("") { NSApp.manager?.toggleTunnel() }
     private lazy var setup = ActionButton("设置网关", symbol: "slider.horizontal.3") { [weak self] in self?.navigate(.gateway) }
     private let issue = UI.text("", 13, .medium, .systemOrange)
     override func loadView() {
@@ -100,11 +111,26 @@ import AppKit
             numbers[i].stringValue = live ? value : "—"
         }
         graph.update(t, live: live)
+        #if DEBUG
+        if live && model.isPreview { graph.populatePreview() }
+        #endif
         empty.isHidden = live && (t.downloadBytes > 0 || t.uploadBytes > 0)
         let statuses = ["已选择 \(model.devices.filter { model.settings.devices[$0.mac]?.managed == true }.count) / \(model.devices.count)",
                         model.dhcpName,!cfg.ipv6 ? "已关闭" : s.ipv6Ready && model.running ? "已就绪" : "未就绪",model.tunnel.title]
         for (i,value) in statuses.enumerated() { serviceStates[i].stringValue = value }
         local.title = model.tunnel.connected ? "停止" : "启动"
-        local.isEnabled = !model.busy
+        local.isEnabled = !model.busy && !model.isPreview
     }
 }
+
+#if DEBUG
+#Preview("概览", traits: .fixedLayout(width: 810, height: 670)) {
+    OverviewScreen(.preview(.ready)) { _ in }
+}
+#Preview("地址冲突", traits: .fixedLayout(width: 810, height: 670)) {
+    OverviewScreen(.preview(.conflict)) { _ in }
+}
+#Preview("网关已停止", traits: .fixedLayout(width: 810, height: 670)) {
+    OverviewScreen(.preview(.inactive)) { _ in }
+}
+#endif

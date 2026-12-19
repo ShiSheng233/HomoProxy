@@ -473,12 +473,32 @@ enum ViewModelChecks {
         try expect(h.model.settings.devices[television]?.alias == "客厅电视","菜单切换覆盖了设备别名")
     }
 
+    #if DEBUG
+    private static func previewFixtures() async throws {
+        let ready = HomeViewModel.preview()
+        let second = HomeViewModel.preview()
+        let conflict = HomeViewModel.preview(.conflict)
+        let stopped = HomeViewModel.preview(.inactive)
+        try expect(ready.isPreview && conflict.isPreview && stopped.isPreview,"预览不能使用生产环境")
+        try expect(ready.devices.count == 3 && ready.running && ready.status.dhcpReady,"预览设备状态有误")
+        try expect(conflict.status.ready && !conflict.status.dhcpReady && !conflict.status.fault.isEmpty,"预览未显示 DHCP 冲突")
+        try expect(!stopped.running && !stopped.menu.dhcpAllowed, "停机预览不可分配地址")
+        try expect(!ready.status.traffic.connections.isEmpty && !ready.status.events.isEmpty, "预览缺少数据")
+        let id = "02:34:56:78:01:23"
+        _ = try await ready.toggleDevice(id)
+        try expect(ready.settings.devices[id]?.managed == false && second.settings.devices[id]?.managed == true, "预览之间存在共享状态")
+    }
+    #endif
+
     static func main() async throws {
         let args = CommandLine.arguments
         if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
             try WireChecks.run(mode: args[1], directory: args[2])
             return
         }
+        #if DEBUG
+        try await previewFixtures()
+        #endif
         try transportMapping()
         try profileStorage()
         try subscriptionRules()

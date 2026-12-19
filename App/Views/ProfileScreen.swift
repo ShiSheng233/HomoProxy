@@ -64,6 +64,7 @@ import UniformTypeIdentifiers
         notice.stringValue = "待应用"
     }
     private func importFile() {
+        guard !model.isPreview else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json,.plainText]
         panel.allowsMultipleSelection = false
@@ -75,6 +76,7 @@ import UniformTypeIdentifiers
         } catch { UI.message(error.localizedDescription,warning:true) }
     }
     private func download() {
+        guard !model.isPreview else { return }
         let source = url.stringValue.trimmed
         model.run {
             let text = try await Subscription.fetch(source)
@@ -102,7 +104,7 @@ import UniformTypeIdentifiers
     override func render(force: Bool) {
         if let loaded, !editing, url.stringValue == loaded.subscription, loaded.profile != model.workspace.profile { loadCurrent() }
         saveButton.isEnabled = !model.busy
-        refreshButton.isEnabled = !model.busy
+        refreshButton.isEnabled = !model.busy && !model.isPreview
     }
 }
 
@@ -194,3 +196,12 @@ import UniformTypeIdentifiers
         }
     }
 }
+
+#if DEBUG
+#Preview("代理配置", traits: .fixedLayout(width: 810, height: 670)) {
+    ProfileScreen(.preview(.ready)) { _ in }
+}
+#Preview("分流规则", traits: .fixedLayout(width: 810, height: 670)) {
+    RulesScreen(.preview(.ready)) { _ in }
+}
+#endif

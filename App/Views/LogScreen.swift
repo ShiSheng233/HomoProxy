@@ -28,6 +28,7 @@ import UserNotifications
                 } catch { UI.message("无法开启通知。") }
             }
         }
+        notify.isEnabled = !model.isPreview
         let guide = ActionButton("恢复原路由") {
             let alert = NSAlert()
             alert.messageText = "恢复原路由"
@@ -106,3 +107,12 @@ import UserNotifications
         return v
     }
 }
+
+#if DEBUG
+#Preview("连接", traits: .fixedLayout(width: 810, height: 670)) {
+    ConnectionsScreen(.preview(.ready)) { _ in }
+}
+#Preview("诊断", traits: .fixedLayout(width: 810, height: 670)) {
+    LogScreen(.preview(.conflict)) { _ in }
+}
+#endif

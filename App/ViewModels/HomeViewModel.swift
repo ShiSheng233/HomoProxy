@@ -29,6 +29,7 @@ enum Page: String, CaseIterable {
     private let gateway: GatewayTransport
     private let store: WorkspaceStore
     let tunnel: LocalProxy
+    let isPreview: Bool
     private let log = Logger(label: "Home")
     private(set) var workspace = Workspace()
     private(set) var status = HP_Status()
@@ -48,7 +49,8 @@ enum Page: String, CaseIterable {
     var notify: ((String) -> Void)?
     var forceRefresh: (() -> Void)?
 
-    init(gateway: GatewayTransport, store: WorkspaceStore, tunnel: LocalProxy) {
+    init(gateway: GatewayTransport, store: WorkspaceStore, tunnel: LocalProxy, preview: Bool = false) {
+        self.isPreview = preview
         self.gateway = gateway; self.store = store; self.tunnel = tunnel
         do { workspace = try store.load() }
         catch { startupIssue = "本地配置无法读取，请检查文件。" }
@@ -89,6 +91,7 @@ enum Page: String, CaseIterable {
     }
 
     func observe() {
+        guard !isPreview else { return }
         watchTask?.cancel()
         watchTask = Task { [weak self, gateway] in
             while !Task.isCancelled {
@@ -207,6 +210,7 @@ enum Page: String, CaseIterable {
         try await save(next)
     }
     func refreshSubscription() async throws {
+        guard !isPreview else { return }
         lastRefresh = Date()
         let url = workspace.subscription
         guard connected && !settings.port.isEmpty else { throw Validation.message("等待后台服务连接后再更新。") }

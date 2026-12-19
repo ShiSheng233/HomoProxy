@@ -132,3 +132,9 @@ import AppKit
         if ok { change(key,value) }
     }
 }
+
+#if DEBUG
+#Preview("设备", traits: .fixedLayout(width: 810, height: 670)) {
+    DevicesScreen(.preview(.ready)) { _ in }
+}
+#endif

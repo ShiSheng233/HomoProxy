@@ -14,7 +14,7 @@ import UserNotifications
     private let hardware = UI.text("", 13,.medium,.secondaryLabelColor)
     private let fault = UI.text("", 13,.medium,.systemOrange)
     private lazy var install = ActionButton("授权后台服务") { [weak self] in self?.authorize() }
-    private lazy var toggle = ActionButton("") { NSApp.manager.toggleDHCP() }
+    private lazy var toggle = ActionButton("") { NSApp.manager?.toggleDHCP() }
     private lazy var saveButton = ActionButton("保存设置", primary:true) { [weak self] in self?.apply() }
     private var displayedNames = [String]()
     private var loaded = false
@@ -63,7 +63,7 @@ import UserNotifications
         if port.numberOfItems == 0 { port.addItem(withTitle: model.connected ? "未找到有线网口" : "请先授权后台服务") }
     }
     @objc private func populate() {
-        guard let selected = model.status.ports.first(where:{ $0.name == selectedName }),
+        guard !model.isPreview, let selected = model.status.ports.first(where:{ $0.name == selectedName }),
               let cidr = selected.ipv4.first else { return }
         let parts = cidr.split(separator:"/")
         guard parts.count == 2 else { return }
@@ -91,6 +91,7 @@ import UserNotifications
         } catch { UI.message(error.localizedDescription,warning:true) }
     }
     private func authorize() {
+        guard !model.isPreview else { return }
         if ServiceClient.service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
             return
@@ -121,6 +122,7 @@ import UserNotifications
         fault.isHidden = fault.stringValue.isEmpty
         toggle.title = model.menu.dhcpTitle
         toggle.isEnabled = model.menu.dhcpAllowed && !model.busy
+        if model.isPreview { install.isEnabled = false; install.title = "已授权"; toggle.isEnabled = false; return }
         switch ServiceClient.service.status {
         case .requiresApproval: install.title = "前往系统设置"
         case .enabled: install.title = model.connected ? "移除后台服务" : "重新连接"
@@ -131,3 +133,9 @@ import UserNotifications
         port.isEnabled = !model.running
     }
 }
+
+#if DEBUG
+#Preview("家庭网关", traits: .fixedLayout(width: 810, height: 670)) {
+    GatewayScreen(.preview(.ready)) { _ in }
+}
+#endif

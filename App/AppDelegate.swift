@@ -12,6 +12,9 @@ import UserNotifications
     private let serviceMenu = NSMenu(title: "服务")
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else { return }
+        #endif
         setupMenus()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         quickMenu.delegate = self
@@ -202,5 +205,5 @@ import UserNotifications
 }
 
 extension NSApplication {
-    @MainActor var manager: AppDelegate { delegate as! AppDelegate }
+    @MainActor var manager: AppDelegate? { delegate as? AppDelegate }
 }

@@ -4,6 +4,7 @@ BUILD := $(CURDIR)/.build
 XCODE := xcodebuild -project HomoProxy.xcodeproj -scheme HomoProxy -destination 'platform=macOS,arch=arm64' -derivedDataPath "$(BUILD)/DerivedData"
 SWIFT_RESOLVED := HomoProxy.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 CHECKS := $(BUILD)/DerivedData/Build/Products/Debug/ViewModelChecks
+GALLERY := $(BUILD)/DerivedData/Build/Products/Debug/RenderGallery
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.cache/clang
 export SWIFT_MODULECACHE_PATH := $(CURDIR)/.cache/swift
 export GOMODCACHE := $(CURDIR)/.cache/go-mod
@@ -51,3 +52,16 @@ check: test test-race vet build
 release-check: generate
 	$(XCODE) -configuration Release -onlyUsePackageVersionsFromResolvedFile -jobs 5 CODE_SIGNING_ALLOWED=NO build
 	python3 -IB Scripts/check-bundle.py "$(BUILD)/DerivedData/Build/Products/Release/HomoProxy.app"
+
+# These opt-in targets use the offline renderer. It has no application
+# delegate, tunnel manager, or daemon entry point.
+.PHONY: preview-check gallery-tool gallery motion
+preview-check: build
+	python3 -IB Scripts/check-previews.py
+gallery-tool: generate
+	xcodebuild -project HomoProxy.xcodeproj -scheme RenderGallery -configuration Debug -onlyUsePackageVersionsFromResolvedFile -jobs 5 -destination 'platform=macOS,arch=arm64' -derivedDataPath "$(BUILD)/DerivedData" CODE_SIGNING_ALLOWED=NO build
+gallery: gallery-tool
+	"$(GALLERY)" "$(BUILD)/Gallery"
+motion: gallery-tool
+	"$(GALLERY)" "$(BUILD)/Motion/frames" --motion
+	bash Scripts/render-motion.sh "$(BUILD)/Motion/frames" "$(BUILD)/Motion"

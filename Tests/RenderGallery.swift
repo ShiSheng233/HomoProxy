@@ -1,0 +1,232 @@
+// Standalone, offscreen preview renderer. No AppDelegate, status item, live
+// LocalTunnel, daemon startup, capture permission or desktop screenshots.
+import AppKit
+import QuartzCore
+
+extension NSApplication {
+    @MainActor var manager: AnyPreviewActions? { nil }
+}
+@MainActor final class AnyPreviewActions {
+    func toggleDHCP() { preconditionFailure("No service controls in previews") }
+    func toggleTunnel() { preconditionFailure("No service controls in previews") }
+}
+
+#if DEBUG
+@main @MainActor enum RenderGallery {
+    static func png(_ view: NSView, scale: CGFloat) throws -> Data {
+        view.layoutSubtreeIfNeeded()
+        let size = view.bounds.size
+        guard size.width > 100, size.height > 100, let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes:nil,pixelsWide:Int(size.width * scale),pixelsHigh:Int(size.height * scale),
+            bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0) else {
+            throw Validation.message("无法生成预览。")
+        }
+        bitmap.size = size
+        view.cacheDisplay(in:view.bounds,to:bitmap)
+        guard let data = bitmap.representation(using:.png,properties:[:]) else { throw Validation.message("无法导出 PNG。") }
+        return data
+    }
+
+    static func export(_ view: NSView, into directory: URL, name: String, scale: CGFloat = 1.5) throws {
+        let data = try png(view, scale: scale)
+        let size = view.bounds.size
+        try data.write(to:directory.appending(path:name+".png"),options:.atomic)
+        print("\(name) \(Int(size.width)) × \(Int(size.height))")
+    }
+
+    static func settle(_ window:NSWindow) {
+        for _ in 0..<4 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.03))
+        }
+    }
+
+    /// Verify the background itself, independently of time labels, graph
+    /// samples, foreground controls, and the system window material.
+    static func verifyPageTints(_ appearance: NSAppearance) throws {
+        let canvas = AmbientCanvas()
+        let holder = NSWindow(contentRect:NSRect(x:0,y:0,width:360,height:200),
+                              styleMask:.borderless,backing:.buffered,defer:true)
+        holder.appearance = appearance
+        holder.isRestorable = false
+        holder.contentView = canvas
+        var captured: [Page:Data] = [:]
+        func sample(_ page: Page) throws -> Data {
+            canvas.page = page
+            canvas.needsDisplay = true
+            settle(holder)
+            guard !holder.isVisible, canvas.subviews.isEmpty, canvas.layer?.animationKeys()?.isEmpty != false else {
+                throw Validation.message("背景有额外的动画或视图。")
+            }
+            return try png(canvas,scale:1)
+        }
+        for page in Page.allCases {
+            let first = try sample(page)
+            let idle = try sample(page)
+            guard first == idle, !captured.values.contains(first) else {
+                throw Validation.message("页面颜色变化，或与其他页面重复。")
+            }
+            captured[page] = first
+        }
+        for page in Page.allCases {
+            let returned = try sample(page)
+            guard captured[page] == returned else { throw Validation.message("再次进入页面后背景不同。") }
+        }
+        print("\(appearance.name.rawValue) 下 \(captured.count) 个页面的背景在停留和返回时完全一致。")
+    }
+
+    /// Sample the real view hierarchy on a synthetic clock. Never order the
+    /// window on screen, run the application delegate, or load the user's store.
+    static func motion(in directory: URL) throws {
+        let fps = 25
+        let transitionFrames = Int((Double(fps) * InteractionTiming.page).rounded(.up))
+        let pages: [Page] = [.devices, .profile, .overview]
+        let manifest = directory.appending(path: "motion.txt")
+        try Data("rendering\n".utf8).write(to: manifest, options: .atomic)
+        guard NSApp.activationPolicy() == .prohibited, let theme = NSAppearance(named: .aqua) else {
+            throw Validation.message("无法进入离屏预览模式。")
+        }
+        NSApp.appearance = theme
+        let model = HomeViewModel.preview(.ready)
+        guard model.isPreview else { throw Validation.message("仅允许使用模拟数据。") }
+        let host = MainWindow(model: model)
+        guard let window = host.window, !window.isVisible else { throw Validation.message("需要离屏预览窗口。") }
+        window.isRestorable = false
+        window.appearance = theme
+        window.setContentSize(NSSize(width: 1056, height: 668))
+        host.show(.overview)
+        settle(window)
+        var index = 0
+        var size: NSSize?
+
+        @MainActor func capture() throws -> Data {
+            guard model.isPreview, NSApp.activationPolicy() == .prohibited,
+                  !window.isVisible, !window.isKeyWindow, let content = window.contentView else {
+                throw Validation.message("无法确认预览仍处于离屏模式。")
+            }
+            let frame = content.superview ?? content
+            frame.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            if let size, size != frame.bounds.size { throw Validation.message("切换页面时窗口尺寸发生变化。") }
+            size = frame.bounds.size
+            return try png(frame, scale: 1.5)
+        }
+
+        func write(_ image: Data, copies: Int = 1) throws {
+            for _ in 0..<copies {
+                let filename = String(format: "frame-%04d.png", index)
+                try image.write(to: directory.appending(path: filename), options: .atomic)
+                index += 1
+            }
+        }
+
+        let opening = try capture()
+        try write(opening, copies: fps)
+        for destination in pages {
+            host.show(destination)
+            settle(window)
+            var finalFrame = Data()
+            for sample in 0..<transitionFrames {
+                try autoreleasepool {
+                    // Center each exposure in its frame interval, with the
+                    // last sample explicitly settled at the destination.
+                    let time = (Double(sample) + 0.5) / Double(fps)
+                    let fraction = sample == transitionFrames - 1 ? 1.0 : min(1, time / InteractionTiming.page)
+                    host.sampleTransition(at: fraction)
+                    finalFrame = try capture()
+                    try write(finalFrame)
+                }
+            }
+            try write(destination == .overview ? opening : finalFrame, copies: fps)
+            guard destination == .profile else { continue }
+            // Assert that the real control reflows its layout, including after
+            // reversing. A fade with an empty strip would fail this check.
+            let full = host.samplePolicy(at:0)
+            let half = host.samplePolicy(at:0.5)
+            let closed = host.samplePolicy(at:1)
+            let restored = host.samplePolicy(at:0)
+            print("策略组高度 \(full) → \(half) → \(closed) → \(restored)")
+            guard closed > 0, closed < half, half < full, abs(full - restored) <= 1,
+                  abs(half - (closed + full)/2) <= 1 else {
+                throw Validation.message("策略组展开和收起的高度不符合预期。")
+            }
+            for folding in [true,false] {
+                for step in 1...7 {
+                    let t = Double(step) / 7
+                    _ = host.samplePolicy(at:folding ? t : 1-t)
+                    finalFrame = try capture()
+                    try write(finalFrame)
+                }
+                try write(finalFrame,copies:12)
+            }
+        }
+        try Data("\(fps) \(index)\n".utf8).write(to: manifest, options: .atomic)
+        print("已导出 \(index) 帧，\(fps) fps，\(Double(index) / Double(fps)) 秒。")
+        withExtendedLifetime(host) {}
+    }
+
+    static func main() throws {
+        let args = CommandLine.arguments
+        let wantsMotion = args.count == 3 && args[2] == "--motion"
+        guard args.count == 2 || wantsMotion else { throw Validation.message("用法为 RenderGallery <输出目录> [--motion]") }
+        let dir = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        NSAnimationContext.current.duration = 0
+        if wantsMotion {
+            try motion(in: dir)
+            return
+        }
+        let pages:[(Page,String)] = [
+            (.overview,"01-overview"),(.devices,"02-devices"),(.connections,"03-connections"),
+            (.gateway,"05-gateway"),(.profile,"06-profile"),(.rules,"07-rules"),(.logs,"08-diagnostics")
+        ]
+        for dark in [false,true] {
+            let appearance = NSAppearance(named:dark ? .darkAqua : .aqua)!
+            let suffix = dark ? "-dark" : ""
+            app.appearance = appearance
+            try verifyPageTints(appearance)
+            for (page,name) in pages {
+                try autoreleasepool {
+                    let vm = HomeViewModel.preview(page == .logs ? .conflict : .ready)
+                    let host = MainWindow(model:vm)
+                    guard let window=host.window, let content=window.contentView else { throw Validation.message("主窗口不可用。") }
+                    window.appearance = appearance
+                    window.isRestorable = false
+                    let heights: [Page:CGFloat] = [.overview:606,.devices:668,.connections:602,.gateway:570,.profile:666,.rules:556,.logs:572]
+                    window.setContentSize(NSSize(width:1056,height:heights[page] ?? 680))
+                    host.show(page)
+                    settle(window)
+                    precondition(!window.isVisible)
+                    try export(content.superview ?? content,into:dir,name:name+suffix)
+                    if page == .connections {
+                        let sheet = TracePanel(vm.status.traffic.connections[0])
+                        let holder = NSWindow(contentViewController:sheet)
+                        holder.appearance = appearance
+                        holder.styleMask = [.borderless]
+                        holder.setContentSize(sheet.preferredContentSize)
+                        settle(holder)
+                        try export(sheet.view.superview ?? sheet.view,into:dir,name:"04-trace"+suffix,scale:2)
+                    }
+                    if page == .gateway {
+                        let editor = GatewayEditor(model: vm)
+                        let holder = NSWindow(contentViewController: editor)
+                        holder.appearance = appearance
+                        holder.styleMask = [.borderless]
+                        holder.setContentSize(editor.preferredContentSize)
+                        settle(holder)
+                        try export(editor.view.superview ?? editor.view, into:dir,name:"05-editor"+suffix,scale:1.5)
+                    }
+                    withExtendedLifetime(host) {}
+                }
+            }
+        }
+    }
+}
+#else
+@main enum RenderGallery { static func main() { } }
+#endif

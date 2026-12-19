@@ -150,7 +150,39 @@ targets:
         SKIP_INSTALL: YES
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy.checks
         GENERATE_INFOPLIST_FILE: YES
+  RenderGallery:
+    type: tool
+    platform: macOS
+    sources:
+      - Shared
+      - App/ViewModels
+      - App/RPC
+      - App/Services/ServiceClient.swift
+      - App/Services/ProfileStore.swift
+      - App/Components
+      - App/Views
+      - Tests/RenderGallery.swift
+    dependencies:
+      - package: swift-protobuf
+        product: SwiftProtobuf
+      - package: grpc-swift-2
+        product: GRPCCore
+      - package: grpc-swift-protobuf
+        product: GRPCProtobuf
+      - package: grpc-swift-nio-transport
+        product: GRPCNIOTransportHTTP2Posix
+      - package: swift-log
+        product: Logging
+    settings:
+      base:
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy.gallery
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
+  RenderGallery:
+    build:
+      targets:
+        RenderGallery: all
   ViewModelChecks:
     build:
       targets:

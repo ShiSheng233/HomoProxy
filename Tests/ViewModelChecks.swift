@@ -452,6 +452,11 @@ enum ViewModelChecks {
     }
 
     static func main() async throws {
+        let args = CommandLine.arguments
+        if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
+            try WireChecks.run(mode: args[1], directory: args[2])
+            return
+        }
         try transportMapping()
         try profileStorage()
         try subscriptionRules()

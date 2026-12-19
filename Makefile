@@ -1,6 +1,9 @@
+.DEFAULT_GOAL := build
 SHELL := /bin/bash
 BUILD := $(CURDIR)/.build
 XCODE := xcodebuild -project HomoProxy.xcodeproj -scheme HomoProxy -destination 'platform=macOS,arch=arm64' -derivedDataPath "$(BUILD)/DerivedData"
+SWIFT_RESOLVED := HomoProxy.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+CHECKS := $(BUILD)/DerivedData/Build/Products/Debug/ViewModelChecks
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.cache/clang
 export SWIFT_MODULECACHE_PATH := $(CURDIR)/.cache/swift
 export GOMODCACHE := $(CURDIR)/.cache/go-mod
@@ -9,12 +12,15 @@ export GOPATH := $(CURDIR)/.cache/go
 .PHONY: generate build
 generate: Resources/AppIcon.icns
 	xcodegen generate --spec project.yml
+	mkdir -p "$(SWIFT_RESOLVED)"
+	cp Configs/Package.resolved "$(SWIFT_RESOLVED)/Package.resolved"
 Resources/AppIcon.icns: Scripts/icon.swift
 	mkdir -p "$(BUILD)" Resources .cache
 	xcrun swift -module-cache-path "$(SWIFT_MODULECACHE_PATH)" $< "$(BUILD)/AppIcon.iconset"
 	iconutil -c icns -o "$@" "$(BUILD)/AppIcon.iconset"
 build: generate
-	$(XCODE) -configuration Debug CODE_SIGNING_ALLOWED=NO build
+	$(XCODE) -configuration Debug -onlyUsePackageVersionsFromResolvedFile -jobs 5 CODE_SIGNING_ALLOWED=NO build
+	python3 -IB Scripts/check-bundle.py "$(BUILD)/DerivedData/Build/Products/Debug/HomoProxy.app"
 .PHONY: test-model
 test-model:
 	mkdir -p "$(BUILD)" .cache
@@ -31,3 +37,17 @@ test-race:
 	Scripts/build-go.sh race
 vet:
 	Scripts/build-go.sh vet
+
+.PHONY: test test-app test-dist test-contract check release-check
+test-app: generate
+	xcodebuild -project HomoProxy.xcodeproj -scheme ViewModelChecks -configuration Debug -onlyUsePackageVersionsFromResolvedFile -jobs 5 -destination 'platform=macOS,arch=arm64' -derivedDataPath "$(BUILD)/DerivedData" CODE_SIGNING_ALLOWED=NO build
+	"$(CHECKS)"
+test-contract: test-app
+	python3 -IB Scripts/contract.py
+test-dist:
+	python3 -IB Distribution/test_release.py -v
+test: test-model test-tunnel test-contract test-go test-dist
+check: test test-race vet build
+release-check: generate
+	$(XCODE) -configuration Release -onlyUsePackageVersionsFromResolvedFile -jobs 5 CODE_SIGNING_ALLOWED=NO build
+	python3 -IB Scripts/check-bundle.py "$(BUILD)/DerivedData/Build/Products/Release/HomoProxy.app"

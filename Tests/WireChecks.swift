@@ -1,0 +1,34 @@
+import Foundation
+import SwiftProtobuf
+
+// Exercise real Swift/Go serializers without a live gRPC socket or an app host.
+// The three invocations share only synthetic files in an ephemeral directory.
+enum WireChecks {
+    static func run(mode: String, directory: String) throws {
+        let dir = URL(fileURLWithPath: directory)
+        if mode == "--encode" {
+            var value = HP_Change()
+            value.revision = 501
+            value.config = try GatewaySettings(port:"en6",host:"192.168.87.10",router:"192.168.87.1",vm:"192.168.87.2",
+                dns:"192.168.87.1",first:"192.168.87.50",last:"192.168.87.95",
+                devices:["00:11:22:33:44:55":Policy(alias:"客厅电视",managed:true,outbound:"direct")],
+                rules:[RoutingRule(mac:"local",kind:"domain",value:"home.invalid",outbound:"direct")])
+                .validated().wire
+            value.singBox = ProxyProfile.direct
+            try value.serializedData().write(to:dir.appending(path:"change.pb"))
+            let command = HP_TunnelCommand.with { $0.action = "snapshot" }
+            try command.serializedData().write(to:dir.appending(path:"command.pb"))
+            return
+        }
+        let status = try HP_Status(serializedBytes:Data(contentsOf:dir.appending(path:"status.pb")))
+        let reply = try HP_TunnelReply(serializedBytes:Data(contentsOf:dir.appending(path:"reply.pb")))
+        guard status.ready && status.config.vm == "192.168.87.2" && status.revision == 502 &&
+                status.devices.first?.ipv6.first == "fd00::1234" && status.dhcpReady && status.droppedPackets == 41 &&
+                status.traffic.uploadBytes == 8_000_000_001 && status.traffic.groups.first?.selected == "direct" &&
+                status.traffic.connections.first?.network == "udp" && status.traffic.proxyFailures == 4 &&
+                status.traffic.dnsFailures == 8 && reply.ok && reply.traffic == status.traffic else {
+            throw Validation.message("Swift 与 Go 的状态字段不一致。")
+        }
+        print("Swift 和 Go 双向 Protobuf 检查通过。")
+    }
+}

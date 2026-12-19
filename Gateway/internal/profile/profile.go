@@ -20,6 +20,10 @@ type Input struct {
 	Local bool
 	DNS6  netip.Addr
 	MTU   int
+	// HostAddresses are physical Mac addresses. LANPrefixes contains
+	// on-link networks on the selected port. Never include a VPN's routes.
+	HostAddresses []netip.Addr
+	LANPrefixes   []netip.Prefix
 	// Sources is the current address ownership snapshot, keyed by MAC.
 	// Historical leases and tentative addresses do not belong in this map.
 	Sources map[string][]netip.Addr
@@ -31,6 +35,10 @@ type compiler struct {
 	c         *control.Settings
 	input     Input
 	subnet    netip.Prefix
+	tunnel4   netip.Prefix
+	tunnel6   netip.Prefix
+	hostIPs   map[netip.Addr]bool
+	fakePools []netip.Prefix
 	outs      map[string]object
 	servers   map[string]object
 	sets      map[string]bool
@@ -77,14 +85,17 @@ func build(c *control.Settings, raw string, input Input, book *api.RouteBook) (s
 	if err = b.indexSources(); err != nil {
 		return "", err
 	}
+	dns, err := section(root, "dns")
+	if err != nil {
+		return "", err
+	}
+	if err = b.reserveFakePools(dns); err != nil {
+		return "", err
+	}
 	if err = b.outbounds(root); err != nil {
 		return "", err
 	}
 	route, err := section(root, "route")
-	if err != nil {
-		return "", err
-	}
-	dns, err := section(root, "dns")
 	if err != nil {
 		return "", err
 	}
@@ -127,26 +138,23 @@ func (b *compiler) inbound() (object, error) {
 	if vm == b.subnet.Addr() || !b.subnet.Contains(vm.Next()) || vm.String() == c.Host || vm.String() == c.Router {
 		return nil, errors.New("请为 VM 选择独立的可用地址")
 	}
+	if err := b.reserveInterfaces(vm); err != nil {
+		return nil, err
+	}
 	mtu := b.input.MTU
 	if mtu == 0 {
 		mtu = 1500
 	}
-	if mtu < 576 || mtu > 65535 || c.Ipv6 && mtu < 1280 {
+	// The home IPv6 toggle controls advertisements and LAN admission only.
+	// Local traffic must not escape the Mac tunnel on a dual-stack network.
+	dualStack := b.input.Local || c.Ipv6
+	if mtu < 576 || mtu > 65535 || dualStack && mtu < 1280 {
 		return nil, errors.New("网口 MTU 不适用")
 	}
 	v6 := ""
 	if b.input.Local {
-		addr = netip.MustParsePrefix("172.19.0.1/30")
-		if b.subnet.Overlaps(addr) {
-			addr = netip.MustParsePrefix("10.253.255.1/30")
-		}
-		if b.subnet.Overlaps(addr) {
-			addr = netip.MustParsePrefix("192.168.254.1/30")
-		}
-		if b.subnet.Overlaps(addr) {
-			return nil, errors.New("家庭子网和本机代理地址冲突")
-		}
-		v6 = "fdfe:dcba:9876::1/126"
+		addr = b.tunnel4
+		v6 = b.tunnel6.String()
 	} else if c.Ipv6 {
 		if !b.input.DNS6.Is6() || !b.input.DNS6.IsPrivate() || b.input.DNS6.Is4In6() || b.input.DNS6.Zone() != "" {
 			return nil, errors.New("缺少 VM 的 IPv6 DNS 地址")
@@ -154,7 +162,7 @@ func (b *compiler) inbound() (object, error) {
 		v6 = netip.PrefixFrom(b.input.DNS6, 64).String()
 	}
 	addresses := []string{addr.String()}
-	if c.Ipv6 {
+	if dualStack {
 		addresses = append(addresses, v6)
 	}
 	return object{"type": "tun", "tag": "tun-in", "address": addresses, "mtu": mtu, "stack": "gvisor", "auto_route": false, "dns_mode": "disabled"}, nil
@@ -269,8 +277,8 @@ func (b *compiler) outbounds(root object) error {
 			}
 		case "direct", "block":
 		case "socks", "http", "shadowsocks", "snell", "vmess", "trojan", "naive", "ssh", "shadowtls", "vless", "anytls", "hysteria", "hysteria2", "tuic":
-			if !validServer(str(o["server"])) {
-				return fmt.Errorf("出口 %d 的服务器地址无效", i+1)
+			if !b.validUpstream(str(o["server"])) {
+				return fmt.Errorf("出口 %d 的地址无效或与本机、网关或 FakeIP 冲突", i+1)
 			}
 		default:
 			return fmt.Errorf("出口 %d 的类型不支持或需要额外系统权限", i+1)

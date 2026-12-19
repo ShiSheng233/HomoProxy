@@ -148,7 +148,7 @@ func TestNativeTunAndDNS(t *testing.T) {
 	c.Vm, c.Router, c.Host, c.Ipv6 = "172.19.0.2", "172.19.0.1", "172.19.0.5", false
 	in := profile.Input{Local: true}
 	tun := compile(t, c, direct, in).Inbounds[0].Options.(*option.TunInboundOptions)
-	if len(tun.Address) != 1 || tun.Address[0].String() != "10.253.255.1/30" {
+	if len(tun.Address) != 2 || tun.Address[0].String() != "10.253.255.1/30" || tun.Address[1].String() != "fdfe:dcba:9876::1/126" {
 		t.Fatal(tun.Address)
 	}
 }

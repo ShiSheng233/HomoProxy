@@ -264,29 +264,27 @@ func (b *compiler) configureDNS(route, dns object) error {
 		case "fakeip":
 		case "udp", "tcp", "tls", "https", "quic", "h3":
 			target := str(s["server"])
-			if !validServer(target) || target == b.c.Vm || target == b.c.Host {
-				return errors.New("DNS 地址无效或指向网关本身")
+			if !b.validUpstream(target) {
+				return errors.New("DNS 地址无效或与本机、网关或 FakeIP 冲突")
 			}
-			if addr, e := netip.ParseAddr(target); e == nil {
-				if addr == b.input.DNS6 {
-					return errors.New("上游 DNS 不能指向 VM 的 DNS 地址")
-				}
-				if bootstrap == "" && s["detour"] == nil {
-					bootstrap = name
-				}
+			if _, e := netip.ParseAddr(target); e == nil && bootstrap == "" && s["detour"] == nil {
+				bootstrap = name
 			}
 		default:
 			return errors.New("请使用 sing-box 1.14 的 UDP、TCP、加密 DNS 或 FakeIP 服务器")
 		}
 	}
-	if tag, ok := dns["final"]; ok && b.servers[str(tag)] == nil {
-		return errors.New("默认 DNS 服务器不存在")
+	if tag, ok := dns["final"]; ok {
+		server := b.servers[str(tag)]
+		if server == nil || str(server["type"]) == "fakeip" {
+			return errors.New("默认 DNS 服务器不存在或使用了 FakeIP")
+		}
 	}
 	if bootstrap == "" {
 		// Resolve only endpoint hostnames using the user's independent DNS
 		// when the profile itself contains no directly reachable resolver.
 		upstream, err := netip.ParseAddr(b.c.Dns)
-		if err != nil || !upstream.Is4() || !upstream.IsGlobalUnicast() || b.c.Dns == b.c.Host || b.c.Dns == b.c.Vm {
+		if err != nil || !upstream.Is4() || !b.validUpstream(b.c.Dns) {
 			return errors.New("需要独立 IPv4 DNS 以解析服务器域名")
 		}
 		bootstrap = "homoproxy-upstream"
@@ -299,6 +297,16 @@ func (b *compiler) configureDNS(route, dns object) error {
 		}
 		b.servers[bootstrap] = up
 		list = append(list, up)
+	}
+	// sing-box 1.14 disallows a FakeIP transport as the default. An
+	// explicitly configured real default is preserved regardless of order.
+	if _, selected := dns["final"]; !selected && str(list[0]["type"]) == "fakeip" {
+		for _, server := range list {
+			if str(server["type"]) != "fakeip" {
+				dns["final"] = str(server["tag"])
+				break
+			}
+		}
 	}
 	dns["servers"] = list
 	if _, ok := dns["reverse_mapping"]; !ok {

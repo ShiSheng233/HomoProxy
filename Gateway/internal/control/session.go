@@ -74,6 +74,7 @@ type session struct {
 	change      *pb.Change
 	fault       string
 	retryAt     time.Time
+	remapAt     time.Time
 }
 
 type uplink struct {
@@ -289,17 +290,29 @@ func (s *session) send(d datagram) {
 	}
 	routes := *s.current.routes.Load()
 	if routes[ip] != d.mac {
+		if s.plat.now().Before(s.remapAt) {
+			return
+		}
 		owners := s.owners()
 		if owners[ip] != d.mac {
 			return
 		}
 		if err := s.update(s.change, owners, routes[ip].Valid()); err != nil {
+			s.remapAt = s.plat.now().Add(3 * time.Second)
 			s.fault = "设备规则未生效，已阻止错误分流"
 			return
 		}
 		if !s.lan.Owns(ip, d.mac, s.plat.now()) {
 			return
 		}
+	}
+	if s.linkFailure.Load() != nil {
+		return
+	}
+	select {
+	case <-s.quitting:
+		return
+	default:
 	}
 	if err := s.current.Input(d.packet); err != nil {
 		s.drops.Add(1)
@@ -353,6 +366,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 				old.routes.Store(&owners)
 			}
 			s.fault = ""
+			s.remapAt = time.Time{}
 			return nil
 		}
 	}
@@ -386,6 +400,7 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 	next.active.Store(true)
 	s.current = next
 	s.fault = ""
+	s.remapAt = time.Time{}
 	if old != nil {
 		_ = old.Close()
 	}

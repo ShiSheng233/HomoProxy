@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	pb "dev.shisheng.homoproxy/gateway/api/control"
@@ -71,7 +72,10 @@ func (s Storage) write(name string, value any) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(s.Dir, name))
+	if err = os.Rename(f.Name(), filepath.Join(s.Dir, name)); err != nil {
+		return err
+	}
+	return s.syncDirectory()
 }
 
 func leaseKey(cfg *pb.Settings) string {
@@ -113,6 +117,13 @@ func (s Storage) loadProfile() (serviceState, *pb.Change, error) {
 	if _, err := parseSettings(value.Config, placeholderMAC(value.Config), stored.DHCP); err != nil {
 		return stored, nil, err
 	}
+	// A stale "enabled" bit by itself cannot restart a DHCP responder.
+	if stored.DHCP {
+		var permit string
+		if s.read("dhcp-armed", &permit) != nil || permit != permitKey(&value, stored.Owner) {
+			stored.DHCP = false
+		}
+	}
 	return stored, &value, nil
 }
 
@@ -132,4 +143,32 @@ func (s Storage) loadLeases(key string, now time.Time) (lan.State, error) {
 	}
 	leases.Leases = active
 	return leases, nil
+}
+
+// An independent permit can be unlinked even on a full volume. On a stop
+// request revoke it before trying to replace the larger configuration.
+func permitKey(change *pb.Change, owner uint32) string {
+	c := change.GetConfig()
+	return fmt.Sprintf("%d|%s|%s|%s", owner, leaseKey(c), c.GetHost(), c.GetVm())
+}
+func (s Storage) disarm() error {
+	err := os.Remove(filepath.Join(s.Dir, "dhcp-armed"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.syncDirectory()
+}
+func (s Storage) syncDirectory() error {
+	d, err := os.Open(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err = d.Sync(); errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		return nil
+	}
+	return err
 }

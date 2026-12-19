@@ -158,6 +158,7 @@ func (s *Server) maintain() {
 		}
 		st := s.live.lan.Status(now)
 		if st.VMConflict.Valid() {
+			_ = s.store.disarm()
 			problem = health(st, s.state.DHCP)
 			s.state.Enabled = false
 			s.state.DHCP = false
@@ -172,6 +173,7 @@ func (s *Server) maintain() {
 			// any subsequent process restart can re-enable the responder.
 			s.state.DHCP = false
 			s.change.Revision++
+			_ = s.store.disarm()
 			s.failure = health(st, false)
 			_ = s.live.configure(s.change, false)
 		}
@@ -354,6 +356,16 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 		return nil, bad("未知操作")
 	}
 	s.change.Revision++
+	if a.Operation == pb.Action_STOP || a.Operation == pb.Action_PAUSE_DHCP {
+		if err := s.store.disarm(); err != nil {
+			s.stop()
+			s.state.DHCP = false
+			s.state.Enabled = false
+			s.failure = "停用标记写入失败，请检查存储状态"
+			_ = s.persist()
+			return nil, status.Error(codes.Internal, "无法保存停用标记")
+		}
+	}
 	// Store intent before enabling DHCP. A failed durable pause also stops
 	// replies for the current session and surfaces a fault to the operator.
 	if err := s.persist(); err != nil {
@@ -368,12 +380,22 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 		}
 		return nil, err
 	}
+	if a.Operation == pb.Action_ENABLE_DHCP {
+		if err := s.store.write("dhcp-armed", permitKey(s.change, s.state.Owner)); err != nil {
+			s.state.DHCP = false
+			_ = s.store.disarm()
+			_ = s.persist()
+			_ = s.live.configure(s.change, false)
+			return nil, status.Error(codes.Internal, "无法保存 DHCP 启用状态")
+		}
+	}
 	if a.Operation == pb.Action_STOP {
 		s.stop()
 	}
 	if a.Operation == pb.Action_ENABLE_DHCP || a.Operation == pb.Action_PAUSE_DHCP {
 		if err := s.live.configure(s.change, s.state.DHCP); err != nil {
 			s.state.DHCP = false
+			_ = s.store.disarm()
 			s.failure = "地址分配设置未能应用"
 			if s.live.configure(s.change, false) != nil {
 				s.stop()

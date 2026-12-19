@@ -144,6 +144,7 @@ func New(cfg Config, state State) (*Server, error) {
 		clients: make(map[MAC]*client), neighbors: make(map[netip.Addr]neighbor),
 		routers: make(map[netip.Addr]routerInfo), routerDNS: make(map[dnsSource]time.Time),
 		leases: make(map[MAC]Lease), allocated: make(map[netip.Addr]MAC),
+		offers: make(map[MAC]*offer), tentative: make(map[netip.Addr]MAC),
 		declined: make(map[netip.Addr]time.Time),
 	}
 	s.install(cfg)
@@ -155,6 +156,11 @@ func New(cfg Config, state State) (*Server, error) {
 			l.IP == cfg.Router || l.IP == cfg.Host || l.Expires.IsZero() || len(l.ClientID) > 255 ||
 			len(l.Hostname) > 255 || s.allocated[l.IP].Valid() || s.leases[l.MAC].IP.IsValid() {
 			return nil, fmt.Errorf("invalid or duplicate saved lease for %s", l.IP)
+		}
+		// The storage layer supplies active leases. Apply the same ownership
+		// check as Configure when a reservation was edited while stopped.
+		if owner := s.reserved[l.IP]; owner.Valid() && owner != l.MAC {
+			return nil, fmt.Errorf("%s still leased to %s", l.IP, l.MAC)
 		}
 		l.ClientID = bytes.Clone(l.ClientID)
 		l.Hostname = safeHostname([]byte(l.Hostname))
@@ -206,10 +212,10 @@ func (s *Server) install(c Config) {
 			s.reserved[p.Fixed] = m
 		}
 	}
-	s.offers = make(map[MAC]*offer)
-	s.tentative = make(map[netip.Addr]MAC)
 	s.poolExhausted = false
-	s.nextCandidate = c.First
+	if !s.nextCandidate.IsValid() || s.nextCandidate.Less(c.First) || c.Last.Less(s.nextCandidate) {
+		s.nextCandidate = c.First
+	}
 }
 
 // Configure changes client settings without reassigning active leases. Address
@@ -272,6 +278,17 @@ func (s *Server) Configure(c Config, now time.Time) (Result, error) {
 		clear(s.routerDNS)
 	}
 	s.install(c)
+	// A proxy-only edit can arrive between DISCOVER and REQUEST. Preserve
+	// the transaction, its outstanding ARP probes and its original expiry
+	// unless this client would now receive a different offer.
+	for mac, o := range s.offers {
+		policy := s.cfg.Policies[mac]
+		if !s.dhcpReady || !now.Before(o.until) || old.Policies[mac] != policy ||
+			old.Lease != s.cfg.Lease || (!policy.Managed && old.DNS != s.cfg.DNS) ||
+			!s.available(mac, o.ip, now) {
+			s.removeOffer(mac)
+		}
+	}
 	s.maintain(&out, now)
 	return out, nil
 }

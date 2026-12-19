@@ -260,8 +260,13 @@ func (s *Server) ndp(out *Result, m MAC, src, dst netip.Addr, p []byte, now time
 	}
 	ownTarget := target == s.linkLocal || target == s.dns6
 	if src == s.linkLocal || src == s.dns6 || (ownTarget && (p[0] == neighborAdvertisement || src.IsUnspecified() && !s.ipv6Ready)) {
-		if src != s.linkLocal && target != s.linkLocal {
-			for mac, c := range s.clients {
+		for mac, c := range s.clients {
+			// When the router address itself conflicts we can no longer
+			// send from it, including on a subsequent disable or shutdown.
+			// Previously sent advertisements expire by their own lifetime.
+			if src == s.linkLocal || target == s.linkLocal {
+				c.lastRA = time.Time{}
+			} else {
 				s.withdraw(out, mac, c)
 			}
 		}

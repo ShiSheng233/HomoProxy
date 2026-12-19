@@ -55,8 +55,10 @@ for name in ("App", "Tunnel"):
 for binary in (contents / "MacOS" / info["CFBundleExecutable"],
                app / launch["BundleProgram"], extension / "MacOS" / plugin["CFBundleExecutable"]):
     validate_macho(binary)
-for asset in ("vendors.tsv", "AppIcon.icns"):
+for asset in ("vendors.tsv", "AppIcon.icns", "ThirdPartyNotices.txt"):
     check((contents / "Resources" / asset).stat().st_size > 10000, f"缺少资源 {asset}")
+check((contents / "Resources" / "ThirdPartyNotices.txt").read_bytes() ==
+      (root / "Resources" / "ThirdPartyNotices.txt").read_bytes(), "第三方许可文件与源码不一致")
 for source in (root / "App").rglob("*.swift"):
     if "RPC" in source.parts:
         continue

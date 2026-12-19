@@ -502,7 +502,7 @@ enum ViewModelChecks {
         let conflict = HomeViewModel.preview(.conflict)
         let stopped = HomeViewModel.preview(.inactive)
         try expect(ready.isPreview && conflict.isPreview && stopped.isPreview,"预览不能使用生产环境")
-        try expect(ready.devices.count == 3 && ready.running && ready.status.dhcpReady,"预览设备状态有误")
+        try expect(ready.devices.count == 8 && ready.running && ready.status.dhcpReady,"预览设备状态有误")
         try expect(conflict.status.ready && !conflict.status.dhcpReady && !conflict.status.fault.isEmpty,"预览未显示 DHCP 冲突")
         try expect(!stopped.running && !stopped.menu.dhcpAllowed, "停机预览不可分配地址")
         try expect(!ready.status.traffic.connections.isEmpty && !ready.status.events.isEmpty, "预览缺少数据")
@@ -636,6 +636,7 @@ enum ViewModelChecks {
         #if DEBUG
         try await previewFixtures()
         #endif
+        count += try checkDeviceList()
         try historicalDecisions()
         try transportMapping()
         try profileStorage()

@@ -1,73 +1,149 @@
 import AppKit
 
-@MainActor final class DevicesScreen: Screen, NSSearchFieldDelegate {
+@MainActor final class DevicesScreen: Screen, NSSearchFieldDelegate, NSTableViewDelegate, NSTableViewDataSource {
+    private let list = DevicesViewModel()
     private let search = NSSearchField()
     private let filter = NSSegmentedControl(labels:["全部","已接管","直连"],trackingMode:.selectOne,target:nil,action:nil)
-    private var index = VendorIndex("")
-    private var key = ""
+    private let sort = NSPopUpButton()
+    private let table = NSTableView()
+    private let empty = UI.text("",13,.medium,.secondaryLabelColor)
+    private let panel = DeviceInspector()
     private var initialized = false
-    private var body = NSStackView()
-    private var data: [DeviceRecord] { model.devices }
+    private var selecting = false
+    private var order = [String]()
 
     override func loadView() {
         super.loadView()
-        search.placeholderString = "搜索设备、IP 或 MAC"
+        search.placeholderString = "搜索设备或地址"
+        search.setAccessibilityLabel("搜索设备或地址")
         search.delegate = self
-        filter.selectedSegment = 0; filter.target = self; filter.action = #selector(update)
-        body = UI.column([],spacing:8)
-        let add = ActionButton("添加",symbol:"plus") { [weak self] in self?.edit(nil) }
+        search.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
+        search.widthAnchor.constraint(lessThanOrEqualToConstant:230).isActive = true
+        search.widthAnchor.constraint(greaterThanOrEqualToConstant:118).isActive = true
+        let preferred = search.widthAnchor.constraint(equalToConstant:230)
+        preferred.priority = .defaultLow; preferred.isActive = true
+        filter.selectedSegment = 0; filter.target = self; filter.action = #selector(changeList)
+        sort.addItems(withTitles:["按 IP 排序","按名称排序","按最近活动排序"])
+        sort.setAccessibilityLabel("设备排序")
+        sort.target = self; sort.action = #selector(changeList)
+        let create = ActionButton("添加",symbol:"plus") { [weak self] in self?.edit(nil) }
+        titleActions = [create]
+        let top = UI.row([filter,search,UI.spacer(),sort],spacing:8)
+        let column = NSTableColumn(identifier:.init("device"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.headerView = nil; table.style = .plain
+        table.rowHeight = 56; table.intercellSpacing = NSSize(width:0,height:2)
+        table.selectionHighlightStyle = .none
+        table.backgroundColor = .clear
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.delegate = self; table.dataSource = self
+        table.target = self; table.doubleAction = #selector(editSelected)
+        table.setAccessibilityLabel("家庭设备")
+        let scroller = NSScrollView()
+        scroller.scrollerStyle = .overlay
+        scroller.autohidesScrollers = true
+        scroller.automaticallyAdjustsContentInsets = false
+        scroller.contentInsets = NSEdgeInsets(top:0,left:0,bottom:0,right:0)
+        scroller.hasVerticalScroller = true; scroller.drawsBackground = false
+        table.autoresizingMask = [.width]
+        scroller.documentView = table
+        scroller.addSubview(empty)
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        empty.centerXAnchor.constraint(equalTo:scroller.centerXAnchor).isActive = true
+        empty.centerYAnchor.constraint(equalTo:scroller.centerYAnchor).isActive = true
+        scroller.heightAnchor.constraint(greaterThanOrEqualToConstant:470).isActive = true
+        let master = UI.card([scroller],padding:12)
+        let detail = UI.card([panel],padding:20)
+        let split = UI.row([master,detail],spacing:16)
+        master.widthAnchor.constraint(equalTo:split.widthAnchor,multiplier:0.424).isActive = true
+        detail.widthAnchor.constraint(equalTo:split.widthAnchor,multiplier:0.576,constant:-16).isActive = true
+        detail.heightAnchor.constraint(equalTo:master.heightAnchor).isActive = true
+        panel.onEdit = { [weak self] in self?.editSelected() }
+        panel.onManaged = { [weak self] enabled in
+            guard let self, let row = self.list.selected else { return }
+            var policy = row.policy; policy.managed = enabled
+            self.change(row.mac,policy)
+        }
+        panel.onOutlet = { [weak self] tag in
+            guard let self, let row = self.list.selected else { return }
+            var policy = row.policy; policy.outbound = tag
+            self.change(row.mac,policy)
+        }
+        display([top,split])
         initialized = true
-        display([UI.row([search,filter,add]),body])
-        update()
+        #if DEBUG
+        if model.isPreview {
+            list.update(from: model.priorSample(), at: model.sampleTime - 1)
+        }
+        #endif
+        render(force:true)
         if let url = Bundle.main.url(forResource:"vendors",withExtension:"tsv") {
-            Task {
-                self.index = await Task.detached(priority:.utility) {
+            Task { [weak self] in
+                let vendors = await Task.detached(priority:.utility) {
                     VendorIndex((try? String(contentsOf:url,encoding:.utf8)) ?? "")
                 }.value
-                self.update()
+                self?.list.vendors = vendors; self?.render(force:true)
             }
         }
     }
     func controlTextDidChange(_ notification: Notification) { update() }
     override func render(force: Bool) {
         guard initialized else { return }
-        let current = data.map { d in
-            [d.mac,d.hostname,d.ipv4,d.routeSummary(model.settings.devices[d.mac] ?? Policy()),String(d.seen6),String(d.advertised)].joined()
-        }.joined() + String(model.status.revision) + String(model.running)
-        guard force || key != current else { return }
-        key = current
+        list.update(from:model,at:model.sampleTime)
+        redraw(force: force)
+    }
+    @objc private func changeList() {
+        let prior = list.selectedMAC
         update()
+        table.enclosingScrollView?.contentView.revealContent(y:4)
+        if prior != list.selectedMAC { panel.revealContent(x:5) }
     }
-    @objc private func update() {
-        for old in body.arrangedSubviews { old.removeFromSuperview() }
-        let query = search.stringValue.trimmed.lowercased()
-        let settings = model.settings
-        var rows = [NSView]()
-        for device in data {
-            let policy = settings.devices[device.mac] ?? Policy()
-            if filter.selectedSegment == 1 && !policy.managed || filter.selectedSegment == 2 && policy.managed { continue }
-            let name = device.title(policy), vendor = index.vendor(device.mac)
-            let terms = [name,device.hostname,device.mac,device.ipv4,vendor] + (device.ipv6 ?? [])
-            if !query.isEmpty && !terms.contains(where:{ $0.lowercased().contains(query) }) { continue }
-            let title = UI.text(name,14,.semibold)
-            title.toolTip = vendor
-            let address = UI.text(device.ipv4.isEmpty ? policy.fixed.visible : device.ipv4,12,.regular,.secondaryLabelColor,mono:true)
-            address.toolTip = device.mac.uppercased()
-            let destination = UI.text(model.running ? device.routeSummary(policy) : "未确认",12,.medium,policy.managed ? .controlAccentColor : .secondaryLabelColor)
-            let sign = UI.symbol(policy.icon,size:21,tint:policy.managed ? .controlAccentColor : .secondaryLabelColor).fixedWidth(30)
-            let action = ActionButton("编辑") { [weak self] in self?.edit(self?.model.devices.first { $0.mac == device.mac } ?? DeviceRecord(mac: device.mac)) }
-            let toggle = ActionButton(policy.managed ? "取消接管" : "接管") { [weak self] in
-                var edited = policy; edited.managed.toggle()
-                self?.change(device.mac,edited)
+    private func update() {
+        list.query = search.stringValue.trimmed
+        list.filter = filter.selectedSegment == 1 ? .managed : filter.selectedSegment == 2 ? .direct : .all
+        list.sort = sort.indexOfSelectedItem == 1 ? .name : sort.indexOfSelectedItem == 2 ? .lastSeen : .ip
+        redraw(force: true)
+    }
+    private func redraw(force: Bool) {
+        selecting = true
+        defer { selecting = false }
+        let ids = list.rows.map(\.mac)
+        empty.isHidden = !ids.isEmpty
+        empty.stringValue = list.totalCount == 0 ? "暂无设备" : "没有匹配的设备"
+        if force || order != ids {
+            order = ids
+            table.reloadData()
+            if let id = list.selectedMAC, let index = ids.firstIndex(of:id) {
+                table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
+                table.scrollRowToVisible(index)
+            } else { table.deselectAll(nil) }
+        } else {
+            table.enumerateAvailableRowViews { [weak self] view,i in
+                guard let self, self.list.rows.indices.contains(i) else { return }
+                (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i])
             }
-            rows.append(UI.card([UI.row([sign,UI.column([title,address],spacing:4,fill:false),UI.spacer(),destination,action,toggle])], padding:14))
         }
-        if rows.isEmpty { rows.append(UI.card([UI.text(query.isEmpty ? "暂无设备" : "未找到匹配设备",13,.regular,.secondaryLabelColor)])) }
-        for view in rows {
-            body.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo:body.widthAnchor).isActive = true
-        }
+        panel.show(list.selected, model:model)
     }
+    func numberOfRows(in tableView: NSTableView) -> Int { list.rows.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row:Int) -> NSView? {
+        guard list.rows.indices.contains(row) else { return nil }
+        let key = NSUserInterfaceItemIdentifier("device")
+        let cell = (tableView.makeView(withIdentifier:key,owner:nil) as? DeviceCell) ?? DeviceCell()
+        cell.identifier = key; cell.set(list.rows[row])
+        return cell
+    }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DeviceSelection() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !selecting, list.rows.indices.contains(table.selectedRow) else { return }
+        let item = list.rows[table.selectedRow]
+        guard item.mac != list.selectedMAC else { return }
+        list.select(item.mac)
+        panel.show(list.selected,model:model)
+        panel.revealContent(x:6)
+    }
+    @objc private func editSelected() { if let row = list.selected { edit(row.record) } }
     private func change(_ mac: String, _ policy: Policy) {
         var next = model.workspace
         let old = next.settings.devices[mac] ?? Policy()
@@ -79,7 +155,7 @@ import AppKit
             let value = next
             model.run {
                 _ = try await model.save(value)
-                if needsRefresh { UI.message(model.reconnectNotice) }
+                if needsRefresh { self.panel.notice(model.reconnectNotice) }
             }
         } catch { UI.message(error.localizedDescription,warning:true) }
     }
@@ -104,27 +180,12 @@ import AppKit
         node.addItems(withTitles:["跟随全局"] + model.tags)
         node.selectItem(at:tags.firstIndex(of:original.outbound) ?? 0)
         var fields: [(String,NSView)] = [("名称",alias),("图标",picker),("MAC 地址",mac)]
-        if let d = device {
-            let addresses = (d.ipv6 ?? []).joined(separator:"\n")
-            let addr = NSTextField(wrappingLabelWithString:addresses.visible)
-            addr.isSelectable = true
-            fields += [("网卡厂商",UI.text(index.vendor(d.mac))),("IPv4",UI.text(d.ipv4.visible)),("IPv6",addr),
-                       ("地址到期", UI.text(formatTime(d.expires))),("最近活动",UI.text(formatTime(d.lastSeen)))]
-            if original.managed {
-                fields += [("IPv4 接管",UI.text(d.seen4 ? "已观察到连接" : d.granted ? "已分配" : "等待重连")),
-                           ("IPv6 接管",UI.text(d.seen6 ? "已观察到连接" : d.advertised ? "已通知设备" : "未确认"))]
-                let ips = Set([d.ipv4] + (d.ipv6 ?? []))
-                let stats = model.status.traffic.devices.filter { ips.contains($0.source) }
-                let total = stats.reduce(Int64(0)) { $0 + $1.downloadBytes + $1.uploadBytes }
-                fields.append(("本次流量",UI.text(stats.isEmpty ? "暂无记录" : formatBytes(total))))
-            }
-        }
         fields += [("固定 IPv4",fixed),("接管",managed),("默认出口",node)]
         var key = ""
         var value = Policy()
-        let ok = UI.edit(device == nil ? "添加设备" : "设备设置",content:UI.form(fields),width:472) {
+        let ok = UI.edit(device == nil ? "添加设备" : "设备设置",content:UI.form(fields),width:384) {
             guard let normalized = HardwareAddress.canonical(mac.stringValue) else { throw Validation.message("MAC 地址格式不正确。") }
-            if device == nil && data.contains(where: { $0.mac == normalized }) { throw Validation.message("设备已存在。") }
+            if device == nil && model.devices.contains(where: { $0.mac == normalized }) { throw Validation.message("设备已存在。") }
             if !fixed.stringValue.trimmed.isEmpty { _ = try IPv4(fixed.stringValue.trimmed) }
             key = normalized
             value = Policy(alias:alias.stringValue.trimmed,icon:icons[picker.indexOfSelectedItem],fixed:fixed.stringValue.trimmed,

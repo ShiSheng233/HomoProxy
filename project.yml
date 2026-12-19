@@ -131,6 +131,7 @@ targets:
       - App/Services/ServiceClient.swift
       - App/Services/ProfileStore.swift
       - Tests/ViewModelChecks.swift
+      - Tests/DeviceChecks.swift
       - Tests/WireChecks.swift
     dependencies:
       - package: swift-protobuf

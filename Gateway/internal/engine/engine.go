@@ -217,6 +217,21 @@ func (e *Engine) StartOrReload(config string) error {
 	if err != nil {
 		return e.fail(err)
 	}
+	// Both documents have now passed sing-box's parser, the host's interface
+	// policy and full core construction. A selector-only edit needs no second
+	// packet reader and must not tear down unrelated TCP sessions.
+	if old != nil {
+		if tag, target, ok := selectorChange(old.config, config); ok {
+			if err := next.close(); err != nil {
+				return e.fail(err)
+			}
+			if err := e.selectLocked(tag, target); err != nil {
+				return err
+			}
+			old.config = config
+			return nil
+		}
+	}
 	if old != nil && e.socket != nil {
 		e.active.Store(nil)
 		if err := old.close(); err != nil {
@@ -276,6 +291,10 @@ func (e *Engine) Input(packet []byte) error {
 func (e *Engine) Select(tag, outbound string) error {
 	e.control.Lock()
 	defer e.control.Unlock()
+	return e.selectLocked(tag, outbound)
+}
+
+func (e *Engine) selectLocked(tag, outbound string) error {
 	current := e.active.Load()
 	if current == nil {
 		return ErrNotRunning

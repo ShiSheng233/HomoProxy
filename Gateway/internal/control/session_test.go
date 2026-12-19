@@ -723,3 +723,31 @@ func TestSessionProbeFailureAndConcurrentStop(t *testing.T) {
 		t.Fatal("late packet escaped after shutdown")
 	}
 }
+
+func TestMenuSwitchDoesNotRecreateGateway(t *testing.T) {
+	c := sessChange()
+	c.SingBox = `{"outbounds":[{"type":"direct","tag":"blue"},{"type":"direct","tag":"green"},{"type":"selector","tag":"media","outbounds":["blue","green"],"default":"blue"}],"route":{"final":"media"}}`
+	s, l := sessReady(t, c, lan.State{})
+	first, starts := sessCurrent(s), l.starts.Load()
+	next := proto.CloneOf(c)
+	next.Config.Selections = map[string]string{"media": "green"}
+	if err := s.configure(next, true); err != nil {
+		t.Fatal(err)
+	}
+	if l.starts.Load() != starts || sessCurrent(s) != first || first.closeCount.Load() != 0 || !s.lan.Status(l.now()).DHCPReady {
+		t.Fatal("node switch disrupted DHCP or replaced the worker")
+	}
+	if !bytes.Contains([]byte(first.config), []byte(`"default":"green"`)) {
+		t.Fatal("selector unchanged")
+	}
+	first.reject = true
+	if err := s.configure(c, true); err == nil || s.change != next || sessCurrent(s) != first {
+		t.Fatal("rejected switch overwrote the previous selection")
+	}
+	first.reject = false
+	reset := proto.CloneOf(c)
+	reset.SingBox = `{"outbounds":[{"type":"direct","tag":"green"},{"type":"direct","tag":"blue"}],"route":{"final":"green"}}`
+	if err := s.configure(reset, true); err != nil || sessCurrent(s) == first {
+		t.Fatalf("unrelated configuration did not replace old generation: %v", err)
+	}
+}

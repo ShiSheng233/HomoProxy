@@ -41,7 +41,7 @@ const fixtureConfig = `{
 	"inbounds":[{"type":"tun","tag":"gateway","stack":"gvisor","mtu":1500,
 		"address":["192.168.1.2/24","fd00:1::2/64"],"auto_route":false,"dns_mode":"disabled"}],
 	"outbounds":[{"type":"selector","tag":"proxy","outbounds":["alpha","beta"],"default":"alpha"},
-		{"type":"echo","tag":"alpha"},{"type":"echo","tag":"beta"}],
+		{"type":"direct","tag":"alpha"},{"type":"direct","tag":"beta"}],
 	"route":{"default_interface":"memory-lan","final":"proxy","rules":[
 		{"port":53,"action":"hijack-dns"},
 		{"source_ip_cidr":["192.168.1.11/32","fd00:1::11/128"],"action":"route","outbound":"beta"}
@@ -61,7 +61,9 @@ func isolatedHost() host {
 			boxTun.RegisterInbound(in)
 			out := outbound.NewRegistry()
 			group.RegisterSelector(out)
-			outbound.Register(out, "echo", func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
+			// Use valid profile syntax for the selector comparison. The real
+			// direct dialer is never registered in this test environment.
+			outbound.Register(out, "direct", func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
 				return &echoOutbound{outbound.NewAdapter("echo", tag, []string{N.NetworkTCP, N.NetworkUDP}, nil)}, nil
 			})
 			resolvers := dns.NewTransportRegistry()

@@ -11,6 +11,7 @@ import (
 
 	"dev.shisheng.homoproxy/gateway/api"
 	pb "dev.shisheng.homoproxy/gateway/api/control"
+	"dev.shisheng.homoproxy/gateway/internal/engine"
 	"dev.shisheng.homoproxy/gateway/internal/lan"
 	"dev.shisheng.homoproxy/gateway/internal/profile"
 	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
@@ -360,6 +361,17 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 				rotate = true
 				break
 			}
+		}
+		// Keep unrelated connections alive when the only difference is the
+		// choice in one selector. Worker checks the same invariant again.
+		if !rotate && maps.Equal(owners, prior) && engine.CanSwitchSelector(old.profile, conf) {
+			if err := old.StartOrReload(conf); err != nil {
+				return errors.New("节点切换失败，已保留原选择")
+			}
+			old.profile = conf
+			s.fault = ""
+			s.remapAt = time.Time{}
+			return nil
 		}
 		if !rotate && conf == old.profile {
 			if !maps.Equal(owners, prior) {

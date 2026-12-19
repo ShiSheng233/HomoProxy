@@ -7,7 +7,30 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"dev.shisheng.homoproxy/gateway/api"
+	"dev.shisheng.homoproxy/gateway/internal/engine"
+	"google.golang.org/protobuf/proto"
 )
+
+func TestProtobufSnapshotExcludesRawConfigurationErrors(t *testing.T) {
+	s := engine.Snapshot{
+		Running: true, CurrentNode: "unit-test", UploadBytes: 42,
+		LastError: "decode config: private-test-credential",
+	}
+	encoded, err := encodeSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var traffic api.Traffic
+	if err := proto.Unmarshal(encoded, &traffic); err != nil {
+		t.Fatal(err)
+	}
+	if !traffic.Running || traffic.CurrentNode != s.CurrentNode || traffic.UploadBytes != 42 ||
+		traffic.LastError == "" || bytes.Contains(encoded, []byte("private-test-credential")) {
+		t.Fatal("wire snapshot leaked private configuration or lost counters")
+	}
+}
 
 func TestBatchWrapAndCapacity(t *testing.T) {
 	f := newPacketFlow(1)

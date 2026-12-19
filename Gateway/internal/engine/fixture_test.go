@@ -133,12 +133,17 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newPacketFixture(t, New, fixtureConfig)
+}
+
+func newPacketFixture(t *testing.T, create func(func([]byte) error) *Engine, config string) *fixture {
+	t.Helper()
 	link := channel.New(256, 1500, "")
 	client, err := tun.NewGVisorStack(link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := New(func(ip []byte) error {
+	e := create(func(ip []byte) error {
 		proto := header.IPv4ProtocolNumber
 		if ip[0]>>4 == 6 {
 			proto = header.IPv6ProtocolNumber
@@ -173,7 +178,7 @@ func newFixture(t *testing.T) *fixture {
 		client.Close()
 		link.Close()
 	})
-	if err := e.StartOrReload(fixtureConfig); err != nil {
+	if err := e.StartOrReload(config); err != nil {
 		t.Fatal(err)
 	}
 	return &fixture{Engine: e, client: client}

@@ -126,6 +126,40 @@ func TestGatewayRoutesAndAccountsBySource(t *testing.T) {
 	}
 }
 
+func TestLocalPacketFlowDomainRouting(t *testing.T) {
+	config := strings.NewReplacer(
+		"192.168.1.2/24", "172.19.0.1/30", "fd00:1::2/64", "fdfe:dcba:9876::1/126",
+		`{"port":53,"action":"hijack-dns"},`, `{"port":53,"action":"hijack-dns"},
+		{"action":"sniff","sniffer":["http"]},
+		{"domain_suffix":"unit.test","action":"route","outbound":"beta"},`,
+	).Replace(fixtureConfig)
+	f := newPacketFixture(t, NewPacketFlow, config)
+	// A query sent to the peer of the Mac's /30 must never reach either
+	// outbound. This also exercises the public packet-flow adapter.
+	resolver := f.dial(t, "udp", "172.19.0.1", "172.19.0.2", 53)
+	request := new(dns.Msg).SetQuestion("printer.home.test.", dns.TypeA)
+	wire, err := request.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	n, err := resolver.Read(buf)
+	var answer dns.Msg
+	if err != nil || answer.Unpack(buf[:n]) != nil || !answer.Response || answer.Id != request.Id || len(answer.Answer) != 1 {
+		t.Fatalf("local DNS reply: %v, %v", err, &answer)
+	}
+	conn := f.dial(t, "tcp", "fdfe:dcba:9876::1", "2001:db8::80", 80)
+	echo(t, conn, []byte("GET /not-in-telemetry HTTP/1.1\r\nHost: www.unit.test\r\n\r\n"))
+	s := f.Snapshot()
+	if len(s.Connections) != 1 || s.Connections[0].Domain != "www.unit.test" ||
+		s.Connections[0].Outbound != "beta" || strings.Contains(fmt.Sprint(s), "not-in-telemetry") {
+		t.Fatalf("incorrect domain-based routing or privacy: %+v", s)
+	}
+}
+
 func awaitStats(t *testing.T, e *Engine, want func(Snapshot) bool) Snapshot {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

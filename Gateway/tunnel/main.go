@@ -17,8 +17,6 @@ import (
 	"unsafe"
 
 	"dev.shisheng.homoproxy/gateway/internal/engine"
-	"dev.shisheng.homoproxy/gateway/internal/wire"
-	"google.golang.org/protobuf/proto"
 )
 
 var provider struct {
@@ -112,7 +110,7 @@ func HPTunnelSnapshot(length *C.int) *C.char {
 	if provider.core == nil {
 		return nil
 	}
-	payload, err := proto.Marshal(wire.Traffic(provider.core.Snapshot()))
+	payload, err := encodeSnapshot(provider.core.Snapshot())
 	if err != nil {
 		return nil
 	}

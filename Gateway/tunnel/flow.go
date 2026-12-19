@@ -7,7 +7,18 @@ import (
 	"sync"
 
 	"dev.shisheng.homoproxy/gateway/internal/engine"
+	"dev.shisheng.homoproxy/gateway/internal/wire"
+	"google.golang.org/protobuf/proto"
 )
+
+// Library errors may include fragments of a rejected configuration. Never
+// transmit them through the system extension's management channel.
+func encodeSnapshot(snapshot engine.Snapshot) ([]byte, error) {
+	if snapshot.LastError != "" {
+		snapshot.LastError = "本机代理上次操作失败，请检查网络接口和配置。"
+	}
+	return proto.Marshal(wire.Traffic(snapshot))
+}
 
 const (
 	maxFrame = 65535 + 2

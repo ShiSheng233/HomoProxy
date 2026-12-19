@@ -3,6 +3,12 @@ import Foundation
 /// A display-only projection. Neither the source document nor connection
 /// settings, credentials and test URLs survive construction.
 struct PolicyViewModel: Equatable {
+    enum Source: Equatable {
+        case saved
+        /// An empty list while running means unavailable, not stopped.
+        case live([HP_Group])
+    }
+
     struct Node: Equatable {
         let tag: String
         let kind: String
@@ -16,10 +22,24 @@ struct PolicyViewModel: Equatable {
         let current: String
         let path: [String]
         let nodes: [Node]
+        let canSelect: Bool
+        let canReset: Bool
     }
 
     let groups: [Group]
     let standalone: [Node]
+
+    var manualGroups: [HP_Group] {
+        groups.compactMap { group in
+            guard group.canSelect else { return nil }
+            var item = HP_Group()
+            item.tag = group.tag
+            item.type = group.kind
+            item.candidates = group.nodes.map(\.tag)
+            item.selected = group.current
+            return item
+        }
+    }
 
     // Typed decoding deliberately ignores all fields except the topology.
     private struct Profile: Decodable {
@@ -46,7 +66,33 @@ struct PolicyViewModel: Equatable {
         !tag.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
-    init(profile: String, live: [HP_Group], selections: [String: String]) {
+    // Validate the entire dependency path before allowing a saved choice.
+    // Walk leaves first so cycles and invalid child groups stay read-only
+    // without recursively following an untrusted subscription.
+    private static func validGroups(_ groups: [Outbound], members: [String: [String]]) -> Set<String> {
+        var unresolved: [String: Int] = [:]
+        var parents: [String: [String]] = [:]
+        var ready: [String] = []
+        for group in groups {
+            guard let names = members[group.tag], !names.isEmpty, names.count == group.outbounds?.count,
+                  group.default.map({ names.contains($0) }) ?? true else { continue }
+            let nested = names.filter { members[$0] != nil }
+            if nested.isEmpty { ready.append(group.tag) }
+            unresolved[group.tag] = nested.count
+            for tag in nested { parents[tag, default: []].append(group.tag) }
+        }
+        var valid = Set<String>()
+        while let tag = ready.popLast() {
+            valid.insert(tag)
+            for parent in parents[tag] ?? [] {
+                unresolved[parent, default: 0] -= 1
+                if unresolved[parent] == 0 { ready.append(parent) }
+            }
+        }
+        return valid
+    }
+
+    init(profile: String, source: Source, selections: [String: String]) {
         guard profile.utf8.count <= 2_097_152,
               let document = try? JSONDecoder().decode(Profile.self, from: Data(profile.utf8)),
               document.outbounds.count <= 8192 else {
@@ -61,7 +107,11 @@ struct PolicyViewModel: Equatable {
                 return
             }
         }
-        let runtime = Dictionary(live.map { ($0.tag, $0) }, uniquingKeysWith: { first, _ in first })
+        let runtime: [String: [HP_Group]]?
+        switch source {
+        case .saved: runtime = nil
+        case .live(let groups): runtime = Dictionary(grouping: groups, by: \.tag)
+        }
         let definitions = items.filter(\.isGroup)
         var members: [String: [String]] = [:]
         var chosen: [String: String] = [:]
@@ -73,9 +123,12 @@ struct PolicyViewModel: Equatable {
             }
             members[group.tag] = candidates
             referenced.formUnion(candidates)
-            if let current = runtime[group.tag], current.type == group.type,
-               seen.contains(current.selected),
-               current.candidates.isEmpty || current.candidates.contains(current.selected) {
+            if let runtime {
+                // A reused tag or a stale superset must not authorize a node
+                // that no longer belongs to this group. Order may differ.
+                guard let reports = runtime[group.tag], reports.count == 1, let current = reports.first,
+                      current.type == group.type, seen.contains(current.selected),
+                      current.candidates.count == candidates.count, Set(current.candidates) == seen else { continue }
                 chosen[group.tag] = current.selected
             } else if group.type == "selector" {
                 // sing-box selects the first declared member only when no
@@ -102,13 +155,16 @@ struct PolicyViewModel: Equatable {
             }
             paths[group.tag] = path
         }
+        let valid = Self.validGroups(definitions, members: members)
         let groups = definitions.map { group in
             let current = chosen[group.tag] ?? ""
             let nodes = (members[group.tag] ?? []).compactMap { tag -> Node? in
                 guard let kind = kinds[tag] else { return nil }
                 return Node(tag: tag, kind: kind, selected: tag == current, path: paths[tag] ?? [])
             }
-            return Group(tag: group.tag, kind: group.type, current: current, path: paths[group.tag] ?? [], nodes: nodes)
+            let canSelect = group.type == "selector" && valid.contains(group.tag) && !current.isEmpty
+            return Group(tag: group.tag, kind: group.type, current: current, path: paths[group.tag] ?? [],
+                         nodes: nodes, canSelect: canSelect, canReset: canSelect && selections[group.tag] != nil)
         }
         let loose = items.compactMap { item -> Node? in
             guard !item.isGroup, !referenced.contains(item.tag) else { return nil }
@@ -142,7 +198,8 @@ struct PolicyViewModel: Equatable {
             if matches(group.tag, group.kind) { return group }
             let nodes = group.nodes.filter { matches($0.tag, $0.kind) }
             if nodes.isEmpty { return nil }
-            return Group(tag: group.tag, kind: group.kind, current: group.current, path: group.path, nodes: nodes)
+            return Group(tag: group.tag, kind: group.kind, current: group.current, path: group.path, nodes: nodes,
+                         canSelect: group.canSelect, canReset: group.canReset)
         }
         return PolicyViewModel(groups: visible, standalone: standalone.filter { matches($0.tag, $0.kind) })
     }

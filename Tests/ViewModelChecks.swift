@@ -503,6 +503,38 @@ enum ViewModelChecks {
         try expect(h.model.settings.devices[television]?.alias == "客厅电视","菜单切换覆盖了设备别名")
     }
 
+    private static func selectorsWhileStopped() async throws {
+        for online in [true,false] {
+            let h = Household(configured())
+            if online { try await h.model.connect() }
+            try await h.model.selectNode(group:"family",node:"direct")
+            try expect(h.store.value.settings.selections["family"] == "direct", "关闭服务时无法预选")
+            try expect(h.model.manualGroups.first?.selected == "direct", "菜单未显示当前预选")
+            try expect(h.model.needsApply == !online, "预选同步状态不正确")
+            try await h.model.resetSelection(group:"family")
+            try expect(h.store.value.settings.selections["family"] == nil &&
+                       h.model.manualGroups.first?.selected == "direct", "未恢复配置中的默认值")
+            try await rejects("没有覆盖项时仍可恢复") { try await h.model.resetSelection(group:"family") }
+            try expect(await h.gateway.actions.isEmpty, "预选节点触发了服务开关")
+            if !online { try expect(await h.gateway.calls.isEmpty, "离线预选请求了服务") }
+        }
+        let h = Household(configured())
+        var live = HP_Status.with { $0.revision = 10; $0.running = true; $0.traffic.running = true }
+        var group = HP_Group.with {
+            $0.tag = "family"; $0.type = "selector"; $0.candidates = ["direct","studio"]; $0.selected = "studio"
+        }
+        for kind in ["missing","urltest","stale","duplicate"] {
+            group.type = kind == "urltest" ? kind : "selector"
+            group.candidates = kind == "stale" ? ["studio","unknown"] : ["direct","studio"]
+            live.traffic.groups = kind == "missing" ? [] : kind == "duplicate" ? [group,group] : [group]
+            h.model.receive(live)
+            try await rejects("运行状态不符时开放了节点切换") {
+                try await h.model.selectNode(group:"family",node:"direct")
+            }
+        }
+        try expect(h.store.attempts == 0, "过期节点改变了设置")
+    }
+
     private static func offlineDraftRecovery() async throws {
         let original = configured()
         let h = Household(original)
@@ -747,6 +779,7 @@ enum ViewModelChecks {
         try await commands()
         try await localPathTransitions()
         try await shortcuts()
+        try await selectorsWhileStopped()
         try await offlineDraftRecovery()
         try await refreshDuringOperation()
         try await synchronizedSave()

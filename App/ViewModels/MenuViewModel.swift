@@ -52,9 +52,24 @@ extension HomeViewModel {
         }
     }
 
+    /// A paused or disconnected worker must never turn old status into an
+    /// editable selector list. Only two stopped engines use the saved profile.
+    var policySource: PolicyViewModel.Source {
+        guard status.running || status.desiredRunning || tunnel.connected else { return .saved }
+        guard connected, !needsApply else { return .live([]) }
+        if status.running {
+            return .live(status.traffic.running ? status.traffic.groups : [])
+        }
+        guard tunnel.connected, localTraffic.running else { return .live([]) }
+        return .live(localTraffic.groups)
+    }
+
+    private var policyChoices: PolicyViewModel {
+        PolicyViewModel(profile: workspace.profile, source: policySource, selections: settings.selections)
+    }
+
     var manualGroups: [HP_Group] {
-        let traffic = running ? status.traffic : localTraffic
-        return traffic.groups.filter { $0.type == "selector" && !$0.candidates.isEmpty }
+        policyChoices.manualGroups
     }
 
     func toggleDevice(_ id: String) async throws -> String {
@@ -68,11 +83,20 @@ extension HomeViewModel {
     }
 
     func selectNode(group: String, node: String) async throws {
-        guard connected, let options = manualGroups.first(where:{ $0.tag == group }), options.candidates.contains(node) else {
+        guard let options = manualGroups.first(where:{ $0.tag == group }), options.candidates.contains(node) else {
             throw Validation.message("节点不可用，请刷新策略组。")
         }
         var next = workspace
         next.settings.selections[group] = node
+        try await save(next)
+    }
+
+    func resetSelection(group: String) async throws {
+        guard policyChoices.groups.contains(where: { $0.tag == group && $0.canReset }) else {
+            throw Validation.message("没有可恢复的手动选择。")
+        }
+        var next = workspace
+        next.settings.selections.removeValue(forKey: group)
         try await save(next)
     }
 }

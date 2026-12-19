@@ -21,12 +21,15 @@ import QuartzCore
     private var observation: DisclosureObservation?
     private var projection: PolicyViewModel?
     private var original = ""
-    private var active = [HP_Group]()
+    private var active: PolicyViewModel.Source = .saved
     private var picks = [String:String]()
     private var columns = 3
     private var loaded = false
+    private weak var profileEditor: ProfileScreen?
     private lazy var editor = ActionButton("编辑配置", symbol:"slider.horizontal.3") { [weak self] in self?.edit() }
     private lazy var collapse = ActionButton("",symbol:"rectangle.compress.vertical") { [weak self] in self?.foldAll() }
+    private lazy var restore = ActionButton("",symbol:"arrow.counterclockwise") { [weak self] in self?.showDefaults() }
+    private var restorable: [String] = []
     private var searching: Bool { !search.stringValue.trimmed.isEmpty }
     private var collapsed: Set<String> {
         get { searching ? searchFolded : folded }
@@ -43,7 +46,9 @@ import QuartzCore
         collapse.imagePosition = .imageOnly
         collapse.toolTip = "展开或折叠全部策略组"
         collapse.setAccessibilityLabel("展开或折叠全部策略组")
-        display([UI.row([search,UI.spacer(),collapse]),body])
+        restore.toolTip = "恢复策略组默认值"
+        restore.setAccessibilityLabel("恢复策略组默认值")
+        display([UI.row([search,UI.spacer(),restore,collapse]),body])
         loaded = true
         render(force:true)
     }
@@ -61,11 +66,15 @@ import QuartzCore
 
     override func render(force: Bool) {
         guard loaded else { return }
-        let groups = model.running ? model.status.traffic.groups : model.localTraffic.groups
-        guard force || original != model.workspace.profile || active != groups || picks != model.settings.selections else { return }
+        // A presented sheet is not MainWindow's current page. It needs busy
+        // and configuration changes even when the policy cards did not change.
+        profileEditor?.render(force: force)
+        let source = model.policySource
+        restore.isEnabled = !model.busy
+        guard force || original != model.workspace.profile || active != source || picks != model.settings.selections else { return }
         original = model.workspace.profile
-        active = groups; picks = model.settings.selections
-        projection = PolicyViewModel(profile:original,live:groups,selections:picks)
+        active = source; picks = model.settings.selections
+        projection = PolicyViewModel(profile:original,source:source,selections:picks)
         folded.formIntersection((projection?.groups ?? []).map(\.tag))
         rebuild()
     }
@@ -151,13 +160,39 @@ import QuartzCore
     #endif
 
     private func edit() {
+        guard view.window?.attachedSheet == nil else { return }
         let form = ProfileScreen(model,navigate)
         form.preferredContentSize = NSSize(width:720,height:604)
+        profileEditor = form
         presentAsSheet(form)
+    }
+
+    private func defaultsMenu(for tags: [String]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for tag in tags {
+            let item = menu.addItem(withTitle: "恢复「\(tag)」默认值", action: #selector(resetGroup(_:)), keyEquivalent: "")
+            item.representedObject = tag
+            item.target = self
+        }
+        return menu
+    }
+
+    private func showDefaults() {
+        guard !restorable.isEmpty, !model.busy else { return }
+        defaultsMenu(for: restorable).popUp(positioning: nil, at: NSPoint(x: 0, y: restore.bounds.minY), in: restore)
+    }
+
+    @objc private func resetGroup(_ sender: NSMenuItem) {
+        guard let tag = sender.representedObject as? String, !model.busy else { return }
+        let model = model
+        model.run { try await model.resetSelection(group: tag) }
     }
 
     private func rebuild() {
         guard let visible = projection?.filtered(search.stringValue) else { return }
+        restorable = visible.groups.filter(\.canReset).map(\.tag)
+        restore.isHidden = restorable.isEmpty
         order = visible.groups.map(\.tag)
         let current = Set(order)
         moving.formIntersection(current)
@@ -224,12 +259,18 @@ import QuartzCore
         for offset in stride(from:0,to:nodes.count,by:columns) {
             var tiles = [NSView]()
             for node in nodes.dropFirst(offset).prefix(columns) {
-                let selectable = group?.kind == "selector" && !node.selected
+                let selectable = group?.canSelect == true && !node.selected
                 let button = PolicyTile(node,selectable:selectable) { [weak self] in
                     guard let self, let group, selectable, !self.model.busy else {return}
                     self.model.run {
                         try await self.model.selectNode(group:group.tag,node:node.tag)
                     }
+                }
+                if let group, group.canReset, node.selected {
+                    button.menu = defaultsMenu(for: [group.tag])
+                    button.toolTip = node.tag + "\n右键恢复配置默认值"
+                } else if group?.kind == "selector", group?.canSelect == false {
+                    button.toolTip = "策略组暂不可用"
                 }
                 tiles.append(button)
             }

@@ -28,6 +28,10 @@ import UserNotifications
         }
         model.notify = { [weak self] in self?.notify($0) }
         Task { await local.prepare(); render() }
+        let center = NotificationCenter.default
+        for notification in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+            center.addObserver(self, selector:#selector(visibilityChanged(_:)), name:notification, object:main.window)
+        }
         model.observe()
         show(.overview)
         render()
@@ -41,7 +45,19 @@ import UserNotifications
         image?.isTemplate = true
         status.button?.image = image
         status.button?.toolTip = "HomoProxy  \(menu.summary)"
-        main.render()
+        if model.foreground { main.render() }
+    }
+    func applicationDidBecomeActive(_ notification:Notification) { visibilityChanged(notification) }
+    func applicationDidResignActive(_ notification:Notification) { visibilityChanged(notification) }
+    func applicationDidHide(_ notification:Notification) { visibilityChanged(notification) }
+    func applicationDidUnhide(_ notification:Notification) { visibilityChanged(notification) }
+
+    @objc private func visibilityChanged(_ note:Notification) {
+        guard status != nil, let window = main.window else { return }
+        let visible = note.name != NSWindow.willCloseNotification && NSApp.isActive && !NSApp.isHidden &&
+            window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        model.setForeground(visible)
+        if visible { main.render() }
     }
     private func notify(_ reason: String) {
         let content = UNMutableNotificationContent()

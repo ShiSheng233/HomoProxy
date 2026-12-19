@@ -7,6 +7,8 @@ private actor RecordingGateway: GatewayTransport {
     private var state: HP_Status
     private let failedChanges: Set<Int>
     private var onApply: (@Sendable () async -> Void)?
+    private var appliedProfile: String?
+    private var localAvailable = true
     private(set) var calls: [String] = []
     private(set) var changes: [HP_Change] = []
     private(set) var actions: [HP_Action] = []
@@ -17,6 +19,15 @@ private actor RecordingGateway: GatewayTransport {
     }
 
     func duringApply(_ block: @Sendable @escaping () async -> Void) { onApply = block }
+
+    func changeLink(_ epoch: String, dns6: String = "", available: Bool = true) -> HP_Status {
+        state.linkEpoch = epoch
+        state.dns6 = dns6
+        state.running = !dns6.isEmpty
+        state.ready = state.running
+        localAvailable = available
+        return state
+    }
 
     func status() async throws -> HP_Status {
         calls.append("status")
@@ -37,6 +48,10 @@ private actor RecordingGateway: GatewayTransport {
             onApply = nil
             await update()
         }
+        // Match Server.Apply: an identical profile and settings return the
+        // existing revision, even when physical addresses have changed.
+        if state.hasConfig && state.config == change.config && appliedProfile == change.singBox { return state }
+        appliedProfile = change.singBox
         state.config = change.config
         state.revision += 1
         return state
@@ -68,9 +83,11 @@ private actor RecordingGateway: GatewayTransport {
 
     func local() async throws -> HP_LocalSettings {
         calls.append("local")
+        guard localAvailable else { throw Validation.message("模拟网卡已移除") }
         var settings = HP_LocalSettings()
         settings.config = "local-\(state.revision)"
         settings.lan = "\(state.config.host)/\(state.config.prefix)"
+        if !state.dns6.isEmpty { settings.lanIpv6 = [state.dns6 + "/128"] }
         settings.revision = state.revision
         return settings
     }
@@ -81,12 +98,17 @@ private final class RecordingProxy: LocalProxy {
     var connected = false
     var title: String { connected ? "模拟已连接" : "模拟未连接" }
     var failedReloads: Set<Int> = []
+    var duringStart: (@MainActor () async -> Void)?
     private(set) var starts: [HP_LocalSettings] = []
     private(set) var reloads: [HP_LocalSettings] = []
     private(set) var stops = 0
 
     func start(_ config: HP_LocalSettings) async throws {
         starts.append(config)
+        if let update = duringStart {
+            duringStart = nil
+            await update()
+        }
         connected = true
     }
     func reload(_ config: HP_LocalSettings) async throws {
@@ -490,6 +512,64 @@ enum ViewModelChecks {
     }
     #endif
 
+    private static func localPathTransitions() async throws {
+        func waitFor(_ reason: String, _ ready: @MainActor () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(3)
+            while !ready() {
+                guard ContinuousClock.now < end else { throw Failure(description: reason) }
+                await Task.yield()
+            }
+        }
+
+        // Start on link A. Before the local extension reports success, a
+        // real status update supplies link B and its new VM DNS address.
+        let h = Household(configured())
+        _ = await h.gateway.changeLink("before")
+        let dns = "fd12:3456:789a::53"
+        h.proxy.duringStart = {
+            let newer = await h.gateway.changeLink("after", dns6: dns)
+            h.model.receive(newer)
+        }
+        h.model.run { try await h.model.startLocal() }
+        try await waitFor("启动期间换网后未自动更新本机排除地址") {
+            !h.model.busy && !h.proxy.reloads.isEmpty
+        }
+        try expect(h.proxy.starts.first?.lanIpv6 == [] && h.proxy.reloads.first?.lanIpv6 == [dns + "/128"],
+                   "启动时把旧网口配置误标为已更新")
+        await h.model.reconcileLocalPath()
+        try expect(h.proxy.reloads.count == 1 && h.proxy.stops == 0, "一次网口变化触发多次重载")
+
+        // Losing the entire inventory produces two empty fields. Do not
+        // confuse that transition with the first uninitialized snapshot.
+        let missing = await h.gateway.changeLink("", available: false)
+        h.model.receive(missing)
+        try await waitFor("全部网口消失时本机仍运行旧配置") { !h.model.busy && h.proxy.stops == 1 }
+        let calls = await h.gateway.calls
+        try expect(calls.filter { $0 == "local" }.count == 3 && !h.proxy.connected,
+                   "网口消失后没有重新核对本机配置")
+        try expect(await h.gateway.actions.isEmpty, "本机路径丢失不应替用户停止家庭服务")
+
+        // If the daemon already has exactly this configuration, a failed
+        // local reload must not stand between the user and gateway startup.
+        let same = Household(configured())
+        try await same.model.startLocal()
+        same.proxy.failedReloads = [1]
+        try await same.model.command(.start)
+        try expect(same.model.running && same.proxy.connected && same.proxy.reloads.isEmpty,
+                   "未改配置时家庭服务被不必要的本机重载阻塞")
+        try expect(await same.gateway.actions.map(\.revision) == [11], "相同配置未复用已同步的版本")
+
+        // A genuine change still has to synchronize both sides and must
+        // not send a start command after a failed local update.
+        let changed = Household(configured())
+        changed.proxy.connected = true
+        changed.proxy.failedReloads = [1]
+        try await rejects("配置尚未同步却启动了家庭服务") { try await changed.model.command(.start) }
+        try expect(await changed.gateway.actions.isEmpty, "同步失败仍向家庭网关发出启动")
+        try expect(changed.proxy.reloads.count == 2 && changed.store.attempts == 0 && !changed.model.needsApply,
+                   "启动时的配置变更未按原有方式回退")
+    }
+
     private static func historicalDecisions() throws {
         var flow = HP_Flow()
         flow.outbound = "节点 B"
@@ -522,6 +602,31 @@ enum ViewModelChecks {
         try expect(TraceViewModel(flow).condition == "逻辑规则", "逻辑条件应明确标记")
     }
 
+    private static func coexistence() async throws {
+        let h = Household(configured())
+        try await h.model.startLocal()
+        var state = h.model.status
+        state.linkEpoch = "one"
+        state.dns6 = "fd12:3456:789a::53"
+        state.running = true
+        state.ready = true
+        state.dhcpReady = true
+        h.model.receive(state)
+        await h.model.reconcileLocalPath()
+        try expect(h.proxy.reloads.count == 1 && h.proxy.stops == 0,"先启本机后启网关，没有更新排除地址")
+        await h.model.reconcileLocalPath()
+        try expect(h.proxy.reloads.count == 1, "相同网口反复重载")
+        state.linkEpoch = "two"
+        h.model.receive(state)
+        await h.model.reconcileLocalPath()
+        try expect(h.proxy.reloads.count == 2, "前缀改变未更新")
+        state.linkEpoch = "three"
+        h.proxy.failedReloads = [3]
+        h.model.receive(state)
+        await h.model.reconcileLocalPath()
+        try expect(h.proxy.stops == 1 && h.model.running && h.model.status.dhcpReady,"不安全的网口变化应仅停本机代理")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
@@ -537,7 +642,9 @@ enum ViewModelChecks {
         try subscriptionRules()
         try devicesAndMenu()
         try await offlineEdits()
+        try await coexistence()
         try await commands()
+        try await localPathTransitions()
         try await shortcuts()
         try await synchronizedSave()
         try await failedSaves()

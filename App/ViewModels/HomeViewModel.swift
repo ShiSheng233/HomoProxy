@@ -32,18 +32,76 @@ enum Page: String, CaseIterable {
     let isPreview: Bool
     private let log = Logger(label: "Home")
     private(set) var workspace = Workspace()
-    private(set) var status = HP_Status()
+    private(set) var sampleTime = ProcessInfo.processInfo.systemUptime
+    private(set) var status = HP_Status() {
+        didSet { sampleTime = ProcessInfo.processInfo.systemUptime }
+    }
     private(set) var connected = false
     private(set) var busy = false
     private(set) var localTraffic = HP_Traffic()
     private(set) var needsApply = false
     private(set) var startupIssue = ""
+    private(set) var foreground = true
+    private var observing = false
+    func setForeground(_ active: Bool) {
+        guard !isPreview, foreground != active else { return }
+        foreground = active
+        if observing { observe() }
+    }
     private var watchTask: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var lastRefresh = Date.distantPast
     private var lastIssue = ""
     private var localIssue = ""
     private var actionInProgress = false
+    private struct LocalPath: Equatable {
+        let epoch: String
+        let dns6: String
+        var known: Bool { !epoch.isEmpty || !dns6.isEmpty }
+    }
+    private var appliedLocalPath: LocalPath?
+    private var topologyTask: Task<Void, Never>?
+    private var pathKey: LocalPath { LocalPath(epoch: status.linkEpoch, dns6: status.dns6) }
+    private var localPathChanged: Bool {
+        // A previously known interface disappearing must trigger a fresh
+        // LocalProfile check, even when neither identifier is available now.
+        let current = pathKey
+        return appliedLocalPath != current && (current.known || appliedLocalPath?.known == true)
+    }
+
+    /// The Mac may have started its tunnel before the VM got its own DNS
+    /// address. Only an actual path change warrants refreshing the exclusions.
+    func reconcileLocalPath() async {
+        guard !busy, !actionInProgress, connected, tunnel.connected, localPathChanged else { return }
+        let key = pathKey
+        actionInProgress = true
+        busy = true
+        defer { actionInProgress = false; busy = false; render?() }
+        do {
+            let settings = try await gateway.local()
+            guard tunnel.connected else { return }
+            try await tunnel.reload(settings)
+            appliedLocalPath = key
+            log.info("Local route exclusions updated")
+        } catch {
+            // An unsafe or stale exit must never take the household with it.
+            tunnel.stop()
+            appliedLocalPath = nil
+            notify?("网口设置变化，本机代理已暂停。请检查家庭网关。")
+        }
+    }
+
+    private func schedulePathCheck() {
+        guard !isPreview, !busy, !actionInProgress, connected, tunnel.connected,
+              localPathChanged, topologyTask == nil else { return }
+        topologyTask = Task { [weak self] in
+            guard let self else { return }
+            let observed = self.pathKey
+            await self.reconcileLocalPath()
+            self.topologyTask = nil
+            if self.pathKey != observed { self.schedulePathCheck() }
+        }
+    }
     var render: (() -> Void)?
     var problem: ((String) -> Void)?
     var notify: ((String) -> Void)?
@@ -92,30 +150,42 @@ enum Page: String, CaseIterable {
 
     func observe() {
         guard !isPreview else { return }
+        observing = true
         watchTask?.cancel()
         watchTask = Task { [weak self, gateway] in
             while !Task.isCancelled {
                 if FileManager.default.fileExists(atPath: "/var/run/dev.shisheng.homoproxy.gateway.sock") {
                     do {
-                        try await gateway.watch { [weak self] update in await self?.receive(update) }
+                        if self?.foreground == true {
+                            try await gateway.watch { [weak self] update in
+                                if !Task.isCancelled { await self?.receive(update) }
+                            }
+                        } else {
+                            let snapshot = try await gateway.status()
+                            guard !Task.isCancelled else { return }
+                            self?.receive(snapshot)
+                            try await Task.sleep(for: .seconds(20))
+                            continue
+                        }
                     } catch is CancellationError { return }
                     catch { if Task.isCancelled { return } }
                 }
+                if Task.isCancelled { return }
                 if self?.connected == true {
                     self?.connected = false
                     self?.notify?("家庭服务已断开")
                     self?.render?()
                 }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(self?.foreground == true ? 3 : 20))
             }
         }
         timer?.cancel()
         timer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(self?.foreground == true ? 2 : 20))
                 guard let self, !Task.isCancelled else { return }
                 if self.tunnel.connected {
-                    if let current = try? await self.tunnel.snapshot() {
+                    if self.foreground, let current = try? await self.tunnel.snapshot(), !Task.isCancelled {
                         self.localTraffic = current
                         let issue = current.dnsFailures >= 3 ? "本机 DNS 多次解析失败" :
                             current.proxyFailures >= 3 ? "本机代理多次连接失败" : ""
@@ -123,7 +193,7 @@ enum Page: String, CaseIterable {
                         self.localIssue = issue
                     }
                 } else { self.localTraffic = HP_Traffic() }
-                self.render?()
+                if self.foreground { self.render?() }
                 if self.connected && !self.settings.port.isEmpty && !self.busy && self.workspace.autoUpdate && !self.workspace.subscription.isEmpty &&
                     Date().timeIntervalSince(max(self.workspace.updated ?? .distantPast, self.lastRefresh)) >= 3600 {
                     self.run { try await self.refreshSubscription() }
@@ -136,6 +206,7 @@ enum Page: String, CaseIterable {
         guard !actionInProgress, !connected || state.revision >= status.revision else { return }
         status = state
         connected = true
+        schedulePathCheck()
         if state.fault != lastIssue {
             if !state.fault.isEmpty { notify?(state.fault) }
             lastIssue = state.fault
@@ -146,7 +217,11 @@ enum Page: String, CaseIterable {
         guard !busy else { return }
         busy = true; render?()
         Task {
-            defer { self.busy = false; self.render?() }
+            defer {
+                self.busy = false
+                self.schedulePathCheck()
+                self.render?()
+            }
             do { try await operation() }
             catch is CancellationError { return }
             catch {
@@ -170,25 +245,36 @@ enum Page: String, CaseIterable {
     }
 
     @discardableResult
-    func save(_ next: Workspace) async throws -> Bool {
+    func save(_ next: Workspace, startingGateway: Bool = false) async throws -> Bool {
         if !next.settings.port.isEmpty { _ = try next.settings.validated() }
         let profile = try ProxyProfile(next.profile)
         try profile.validateReferences(next.settings)
         if !next.subscription.isEmpty { _ = try Subscription.address(next.subscription) }
         let old = workspace
+        let oldRevision = status.revision
         let canSend = connected && !next.settings.port.isEmpty
         actionInProgress = true
         defer { actionInProgress = false; render?() }
         if canSend { status = try await request(next) }
+        // The daemon leaves the revision unchanged only for an identical
+        // Apply. Starting an already configured gateway must not depend on
+        // the local extension answering a redundant reload beforehand.
+        let syncLocal = !startingGateway || next != old || status.revision != oldRevision
         do {
-            if canSend && tunnel.connected { try await tunnel.reload(gateway.local()) }
+            if canSend && syncLocal && tunnel.connected {
+                try await tunnel.reload(gateway.local())
+                appliedLocalPath = pathKey
+            }
             try store.save(next)
         } catch {
             if canSend && old.settings.port.isEmpty { needsApply = true }
             if canSend && !old.settings.port.isEmpty {
                 do {
                     status = try await request(old)
-                    if tunnel.connected { try await tunnel.reload(gateway.local()) }
+                    if syncLocal && tunnel.connected {
+                        try await tunnel.reload(gateway.local())
+                        appliedLocalPath = pathKey
+                    }
                 } catch {
                     needsApply = true
                     throw Validation.message("后台与本机未能同步，请重新应用配置。")
@@ -224,11 +310,15 @@ enum Page: String, CaseIterable {
         if !connected { try await connect() }
         if op == .start {
             _ = try settings.validated()
-            guard try await save(workspace) else { throw Validation.message("请先保存家庭网关配置。") }
+            guard try await save(workspace, startingGateway: true) else { throw Validation.message("请先保存家庭网关配置。") }
         }
         guard connected else { throw Validation.message("家庭服务尚未连接。") }
         actionInProgress = true
-        defer { actionInProgress = false; render?() }
+        defer {
+            actionInProgress = false
+            schedulePathCheck()
+            render?()
+        }
         var action = HP_Action()
         action.revision = status.revision
         action.operation = op
@@ -240,6 +330,11 @@ enum Page: String, CaseIterable {
         if !connected { try await connect() }
         _ = try settings.validated()
         try await save(workspace)
+        // Receipt of a new status is allowed while activation or user
+        // approval is pending. Only stamp the path we actually requested.
+        let requestedPath = pathKey
         try await tunnel.start(gateway.local())
+        appliedLocalPath = requestedPath
+        schedulePathCheck()
     }
 }

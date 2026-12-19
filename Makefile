@@ -20,3 +20,14 @@ test-model:
 	mkdir -p "$(BUILD)" .cache
 	xcrun swiftc -module-cache-path "$(SWIFT_MODULECACHE_PATH)" Shared/Settings.swift Shared/ServiceModels.swift Tests/ModelChecks.swift -o "$(BUILD)/ModelChecks"
 	"$(BUILD)/ModelChecks"
+.PHONY: test-tunnel test-go test-race vet
+test-tunnel:
+	mkdir -p "$(BUILD)" .cache
+	xcrun swiftc -swift-version 5 -module-cache-path "$(SWIFT_MODULECACHE_PATH)" SystemExtension/TunnelLayout.swift SystemExtension/PacketBatch.swift Tests/TunnelChecks.swift -o "$(BUILD)/TunnelChecks"
+	"$(BUILD)/TunnelChecks"
+test-go:
+	Scripts/build-go.sh test
+test-race:
+	Scripts/build-go.sh race
+vet:
+	Scripts/build-go.sh vet

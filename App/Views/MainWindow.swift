@@ -1,4 +1,4 @@
-import AppKi
+import AppKit
 
 @MainActor final class MainWindow: NSWindowController, NSToolbarDelegate {
     private let sidebar = Sidebar()
@@ -28,7 +28,7 @@ import AppKi
         item.minimumThickness = 182; item.maximumThickness = 248; item.canCollapse = true
         item.preferredThicknessFraction = 0.21
         split.addSplitViewItem(item); split.addSplitViewItem(NSSplitViewItem(viewController: content))
-        win.contentViewController = spli
+        win.contentViewController = split
         let toolbar = NSToolbar(identifier: "HomoProxyToolbar")
         toolbar.delegate = self; toolbar.displayMode = .iconAndLabel
         primary.target = self; primary.action = #selector(toggle)
@@ -59,11 +59,11 @@ import AppKi
             case .connections: next = ConnectionsScreen(model, route)
             case .logs: next = LogScreen(model, route)
             }
-            cached[page] = nex
+            cached[page] = next
         }
         content.addChild(next)
         content.view.addPinned(next.view)
-        screen = nex
+        screen = next
         render()
     }
     func render(force: Bool = false) {

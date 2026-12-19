@@ -7,6 +7,7 @@ options:
   generateEmptyDirectories: true
 settings:
   base:
+    ARCHS: arm64
     SWIFT_VERSION: "5.0"
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     ENABLE_HARDENED_RUNTIME: YES
@@ -37,6 +38,9 @@ targets:
     type: application
     platform: macOS
     dependencies:
+      - target: HomoTunnel
+        embed: true
+        codeSign: true
       - package: swift-protobuf
         product: SwiftProtobuf
       - package: grpc-swift-2
@@ -56,8 +60,73 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy
         INFOPLIST_FILE: Configs/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Configs/App.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+    postBuildScripts:
+      - name: Embed gateway service
+        basedOnDependencyAnalysis: false
+        script: '"$SRCROOT/Scripts/embed-service.sh"'
+  HomoTunnel:
+    type: system-extension
+    platform: macOS
+    sources:
+      - SystemExtension
+      - Shared/Log.swift
+      - Shared/RPC/home.pb.swift
+    dependencies:
+      - package: swift-protobuf
+        product: SwiftProtobuf
+      - package: swift-log
+        product: Logging
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy.tunnel
+        PRODUCT_NAME: dev.shisheng.homoproxy.tunnel
+        PRODUCT_MODULE_NAME: HomoTunnel
+        INFOPLIST_FILE: Configs/Tunnel.plist
+        CODE_SIGN_ENTITLEMENTS: Configs/Tunnel.entitlements
+        SKIP_INSTALL: YES
+        SWIFT_OBJC_BRIDGING_HEADER: SystemExtension/BridgingHeader.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build"
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/.build/libhptunnel.a" -framework Network -framework Foundation -framework CoreFoundation -framework Security -framework IOKit -framework SystemConfiguration -lresolv'
+    preBuildScripts:
+      - name: Compile sing-box
+        basedOnDependencyAnalysis: false
+        script: '"$SRCROOT/Scripts/build-go.sh" tunnel'
+        outputFiles:
+          - $(SRCROOT)/.build/libhptunnel.h
+          - $(SRCROOT)/.build/libhptunnel.a
+  ViewModelChecks:
+    type: tool
+    platform: macOS
+    sources:
+      - Shared
+      - App/ViewModels
+      - App/RPC
+      - App/Services/ServiceClient.swift
+      - App/Services/ProfileStore.swift
+      - Tests/ViewModelChecks.swift
+    dependencies:
+      - package: swift-protobuf
+        product: SwiftProtobuf
+      - package: grpc-swift-2
+        product: GRPCCore
+      - package: grpc-swift-protobuf
+        product: GRPCProtobuf
+      - package: grpc-swift-nio-transport
+        product: GRPCNIOTransportHTTP2Posix
+      - package: swift-log
+        product: Logging
+    settings:
+      base:
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy.checks
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
+  ViewModelChecks:
+    build:
+      targets:
+        ViewModelChecks: all
   HomoProxy:
     build:
       targets:

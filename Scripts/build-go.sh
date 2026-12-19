@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
+export MACOSX_DEPLOYMENT_TARGET=26.0
+export CGO_CFLAGS="-O2 -g -mmacosx-version-min=26.0"
+export CGO_CXXFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_CFLAGS"
+export GOPATH="$PWD/.cache/go" GOMODCACHE="$PWD/.cache/go-mod" GOCACHE="$PWD/.cache/go-build"
+export CLANG_MODULE_CACHE_PATH="$PWD/.cache/clang"
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+out="$PWD/.build"
+mkdir -p "$out"
+cd Gateway
+tags=with_gvisor,with_quic,with_utls
+case "$1" in
+    tunnel) go build -p 5 -mod=readonly -trimpath -tags "$tags" -buildmode=c-archive -o "$out/libhptunnel.a" ./tunnel ;;
+    service) go build -p 5 -mod=readonly -trimpath -tags "$tags" -o "$out/homoproxyd" ./cmd/homoproxyd ;;
+    test) go test -p 5 -mod=readonly -tags "$tags" -count=1 -timeout=120s ./... ;;
+    race) go test -p 5 -mod=readonly -race -tags "$tags" -count=1 -timeout=180s ./... ;;
+    vet) go vet -p 5 -mod=readonly -tags "$tags" ./... ;;
+    *) exit 2 ;;
+esac

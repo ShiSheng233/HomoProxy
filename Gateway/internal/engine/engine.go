@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"dev.shisheng.homoproxy/gateway/api"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
@@ -59,6 +60,7 @@ func systemHost() host {
 type instance struct {
 	core        *box.Box
 	platform    *platform
+	routes      *routeTracker
 	config      string
 	cancel      context.CancelFunc
 	diagnostics failureWindow
@@ -132,7 +134,8 @@ func prepare(config string, owner *Engine) (*instance, error) {
 		// Passing PlatformLogWriter into box.New also enables the on-disk
 		// cache. Attach after construction to keep diagnostics in memory.
 		core.LogFactory().AttachPlatformWriter(&next.diagnostics)
-		core.Router().AppendTracker(&owner.traffic)
+		next.routes = newRouteTracker(&owner.traffic, core.Router().Rules())
+		core.Router().AppendTracker(next.routes)
 	}
 	return next, nil
 }
@@ -196,10 +199,15 @@ func (s *instance) close() error {
 	return s.core.Close()
 }
 
-// StartOrReload starts a new instance or updates an existing one. A failed
+// StartOrReload is the compatibility entry point without rule provenance.
+func (e *Engine) StartOrReload(config string) error {
+	return e.StartTraced(config, nil)
+}
+
+// StartTraced starts a new instance or updates an existing one. A failed
 // replacement leaves the old gateway serving traffic. A utun must have only
 // one reader, so on a failed start it is reopened with the previous config.
-func (e *Engine) StartOrReload(config string) error {
+func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 	e.control.Lock()
 	defer e.control.Unlock()
 	if e.closed {
@@ -210,11 +218,20 @@ func (e *Engine) StartOrReload(config string) error {
 	}
 	old := e.active.Load()
 	if old != nil && old.config == config {
+		// The source order can change even when the compiled rules are
+		// identical, e.g. if a device-specific exception became inactive.
+		if err := old.routes.setBook(book); err != nil {
+			return e.fail(err)
+		}
 		e.fault.Store(nil)
 		return nil
 	}
 	next, err := prepare(config, e)
 	if err != nil {
+		return e.fail(err)
+	}
+	if err := next.routes.setBook(book); err != nil {
+		_ = next.close()
 		return e.fail(err)
 	}
 	// Both documents have now passed sing-box's parser, the host's interface
@@ -225,9 +242,12 @@ func (e *Engine) StartOrReload(config string) error {
 			if err := next.close(); err != nil {
 				return e.fail(err)
 			}
+			old.routes.mu.Lock()
+			defer old.routes.mu.Unlock()
 			if err := e.selectLocked(tag, target); err != nil {
 				return err
 			}
+			old.routes.book = next.routes.book
 			old.config = config
 			return nil
 		}
@@ -236,7 +256,7 @@ func (e *Engine) StartOrReload(config string) error {
 		e.active.Store(nil)
 		if err := old.close(); err != nil {
 			_ = next.close()
-			return e.restore(old.config, fmt.Errorf("close old tunnel: %w", err))
+			return e.restore(old, fmt.Errorf("close old tunnel: %w", err))
 		}
 	}
 	// box.Start closes its own resources on failure.
@@ -244,7 +264,7 @@ func (e *Engine) StartOrReload(config string) error {
 		next.cancel()
 		err = fmt.Errorf("start sing-box: %w", err)
 		if old != nil && e.socket != nil {
-			return e.restore(old.config, err)
+			return e.restore(old, err)
 		}
 		return e.fail(err)
 	}
@@ -260,9 +280,10 @@ func (e *Engine) StartOrReload(config string) error {
 	return nil
 }
 
-func (e *Engine) restore(config string, cause error) error {
-	old, err := prepare(config, e)
+func (e *Engine) restore(previous *instance, cause error) error {
+	old, err := prepare(previous.config, e)
 	if err == nil {
+		old.routes.book = previous.routes.book
 		err = old.core.Start()
 		if err == nil {
 			e.active.Store(old)
@@ -291,7 +312,22 @@ func (e *Engine) Input(packet []byte) error {
 func (e *Engine) Select(tag, outbound string) error {
 	e.control.Lock()
 	defer e.control.Unlock()
-	return e.selectLocked(tag, outbound)
+	current := e.active.Load()
+	if current == nil {
+		return ErrNotRunning
+	}
+	current.routes.mu.Lock()
+	defer current.routes.mu.Unlock()
+	if err := e.selectLocked(tag, outbound); err != nil {
+		return err
+	}
+	if book := current.routes.book; book != nil {
+		if book.Manual == nil {
+			book.Manual = make(map[string]string)
+		}
+		book.Manual[tag] = outbound
+	}
+	return nil
 }
 
 func (e *Engine) selectLocked(tag, outbound string) error {

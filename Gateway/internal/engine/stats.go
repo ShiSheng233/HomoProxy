@@ -10,11 +10,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dev.shisheng.homoproxy/gateway/api"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/protocol/group"
 	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/bufio"
 	N "github.com/sagernet/sing/common/network"
+	"google.golang.org/protobuf/proto"
 )
 
 // Snapshot counts routed payload, excluding Ethernet headers, DNS handled by
@@ -43,16 +45,17 @@ type Device struct {
 }
 
 type Connection struct {
-	ID            int64  `json:"id"`
-	Source        string `json:"source"`
-	Destination   string `json:"destination"`
-	Domain        string `json:"domain"`
-	Network       string `json:"network"`
-	Outbound      string `json:"outbound"`
-	StartedAt     int64  `json:"startedAt"`
-	Active        bool   `json:"active"`
-	UploadBytes   int64  `json:"uploadBytes"`
-	DownloadBytes int64  `json:"downloadBytes"`
+	ID            int64           `json:"id"`
+	Source        string          `json:"source"`
+	Destination   string          `json:"destination"`
+	Domain        string          `json:"domain"`
+	Network       string          `json:"network"`
+	Outbound      string          `json:"outbound"`
+	StartedAt     int64           `json:"startedAt"`
+	Active        bool            `json:"active"`
+	UploadBytes   int64           `json:"uploadBytes"`
+	DownloadBytes int64           `json:"downloadBytes"`
+	Trace         *api.RouteTrace `json:"trace,omitempty"`
 }
 
 type Group struct {
@@ -143,6 +146,9 @@ func (a *accounting) snapshot() Snapshot {
 	for n := int64(0); n < min(a.lastID, recentLimit); n++ {
 		r := a.recent[(a.lastID-1-n)%recentLimit]
 		c := r.info
+		if c.Trace != nil {
+			c.Trace = proto.CloneOf(c.Trace)
+		}
 		c.Active = r.running.Load()
 		c.UploadBytes, c.DownloadBytes = r.bytes.upload.Load(), r.bytes.download.Load()
 		s.Connections = append(s.Connections, c)
@@ -150,7 +156,7 @@ func (a *accounting) snapshot() Snapshot {
 	return s
 }
 
-func (a *accounting) begin(m adapter.InboundContext, out adapter.Outbound) *record {
+func (a *accounting) begin(m adapter.InboundContext, out adapter.Outbound, trace *api.RouteTrace) *record {
 	if len(m.OutboundChain) > 0 {
 		out = m.OutboundChain[len(m.OutboundChain)-1]
 	}
@@ -186,7 +192,7 @@ func (a *accounting) begin(m adapter.InboundContext, out adapter.Outbound) *reco
 		info: Connection{
 			ID: a.lastID, StartedAt: time.Now().Unix(), Network: m.Network,
 			Source: addr.String(), Destination: m.Destination.String(),
-			Domain: domain, Outbound: out.Tag(),
+			Domain: domain, Outbound: out.Tag(), Trace: trace,
 		},
 		device: dev, total: &a.meter,
 	}
@@ -227,8 +233,8 @@ func (r *record) download(n int64) {
 
 // Use sing's counters to retain vectorized IO and handshake reporting through
 // the underlying connection. No payload is copied into the statistics layer.
-func (a *accounting) RoutedConnection(_ context.Context, conn net.Conn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound) net.Conn {
-	r := a.begin(m, out)
+func (t *routeTracker) RoutedConnection(_ context.Context, conn net.Conn, m adapter.InboundContext, rule adapter.Rule, out adapter.Outbound) net.Conn {
+	r := t.traffic.begin(m, out, t.trace(rule, m.OutboundChain))
 	return &tcpMeter{
 		CounterConn: bufio.NewCounterConn(conn, []N.CountFunc{r.upload}, []N.CountFunc{r.download}),
 		record:      r,
@@ -245,8 +251,8 @@ func (s *tcpMeter) Close() error {
 	return s.CounterConn.Close()
 }
 
-func (a *accounting) RoutedPacketConnection(_ context.Context, conn N.PacketConn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound) N.PacketConn {
-	r := a.begin(m, out)
+func (t *routeTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, m adapter.InboundContext, rule adapter.Rule, out adapter.Outbound) N.PacketConn {
+	r := t.traffic.begin(m, out, t.trace(rule, m.OutboundChain))
 	return &udpMeter{
 		CounterPacketConn: bufio.NewCounterPacketConn(conn, []N.CountFunc{r.upload}, []N.CountFunc{r.download}),
 		record:            r,
@@ -263,8 +269,8 @@ func (s *udpMeter) Close() error {
 	return s.CounterPacketConn.Close()
 }
 
-func (a *accounting) RoutedFlow(_ context.Context, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound) tun.FlowTracker {
-	return a.begin(m, out)
+func (t *routeTracker) RoutedFlow(_ context.Context, m adapter.InboundContext, rule adapter.Rule, out adapter.Outbound) tun.FlowTracker {
+	return t.traffic.begin(m, out, t.trace(rule, m.OutboundChain))
 }
 
 func (r *record) AttachFlow(tun.FlowHandle)     {}

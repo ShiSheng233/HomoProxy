@@ -187,6 +187,8 @@ nonisolated struct HP_TunnelCommand: Sendable {
   /// Clears the value of `book`. Subsequent reads from it will return its default value.
   mutating func clearBook() {self._book = nil}
 
+  var lanIpv6: [String] = []
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -654,7 +656,7 @@ nonisolated extension HP_Group: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TunnelCommand"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}action\0\u{1}config\0\u{1}lan\0\u{1}book\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}action\0\u{1}config\0\u{1}lan\0\u{1}book\0\u{3}lan_ipv6\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -666,6 +668,7 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 2: try { try decoder.decodeSingularStringField(value: &self.config) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.lan) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._book) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.lanIpv6) }()
       default: break
       }
     }
@@ -688,6 +691,9 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
     try { if let v = self._book {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     } }()
+    if !self.lanIpv6.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.lanIpv6, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -696,6 +702,7 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.config != rhs.config {return false}
     if lhs.lan != rhs.lan {return false}
     if lhs._book != rhs._book {return false}
+    if lhs.lanIpv6 != rhs.lanIpv6 {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

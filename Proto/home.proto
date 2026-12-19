@@ -47,7 +47,7 @@ message Group {
 }
 
 // Apple provider messages are local OS messages, not HTTP connections.
-message TunnelCommand { string action = 1; string config = 2; string lan = 3; RouteBook book = 4; }
+message TunnelCommand { string action = 1; string config = 2; string lan = 3; RouteBook book = 4; repeated string lan_ipv6 = 5; }
 message TunnelReply { bool ok = 1; string error = 2; Traffic traffic = 3; }
 
 // One entry per compiled rule. The source number follows the user's original

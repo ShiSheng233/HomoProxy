@@ -16,13 +16,18 @@ enum WireChecks {
                 .validated().wire
             value.singBox = ProxyProfile.direct
             try value.serializedData().write(to:dir.appending(path:"change.pb"))
-            let command = HP_TunnelCommand.with { $0.action = "snapshot" }
+            let command = HP_TunnelCommand.with {
+                $0.action = "reload"
+                $0.lanIpv6 = ["2001:db8:87::/64","fd00:abcd::53/128"]
+            }
             try command.serializedData().write(to:dir.appending(path:"command.pb"))
             return
         }
         let status = try HP_Status(serializedBytes:Data(contentsOf:dir.appending(path:"status.pb")))
+        let local = try HP_LocalSettings(serializedBytes:Data(contentsOf:dir.appending(path:"local.pb")))
         let reply = try HP_TunnelReply(serializedBytes:Data(contentsOf:dir.appending(path:"reply.pb")))
         guard status.ready && status.config.vm == "192.168.87.2" && status.revision == 502 &&
+                status.linkEpoch == "ethernet-epoch" && local.lanIpv6 == ["2001:db8:87::/64","fd00:abcd::53/128"] &&
                 status.devices.first?.ipv6.first == "fd00::1234" && status.dhcpReady && status.droppedPackets == 41 &&
                 status.traffic.uploadBytes == 8_000_000_001 && status.traffic.groups.first?.selected == "direct" &&
                 status.traffic.connections.first?.network == "udp" && status.traffic.proxyFailures == 4 &&

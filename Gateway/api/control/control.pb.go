@@ -239,6 +239,7 @@ type LocalSettings struct {
 	Lan           string                 `protobuf:"bytes,2,opt,name=lan,proto3" json:"lan,omitempty"`
 	Revision      int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
 	Book          *api.RouteBook         `protobuf:"bytes,4,opt,name=book,proto3" json:"book,omitempty"`
+	LanIpv6       []string               `protobuf:"bytes,5,rep,name=lan_ipv6,json=lanIpv6,proto3" json:"lan_ipv6,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -297,6 +298,13 @@ func (x *LocalSettings) GetRevision() int64 {
 func (x *LocalSettings) GetBook() *api.RouteBook {
 	if x != nil {
 		return x.Book
+	}
+	return nil
+}
+
+func (x *LocalSettings) GetLanIpv6() []string {
+	if x != nil {
+		return x.LanIpv6
 	}
 	return nil
 }
@@ -611,6 +619,7 @@ type Status struct {
 	Dns6           string                 `protobuf:"bytes,14,opt,name=dns6,proto3" json:"dns6,omitempty"`
 	RouterSeen     bool                   `protobuf:"varint,15,opt,name=router_seen,json=routerSeen,proto3" json:"router_seen,omitempty"`
 	DroppedPackets int64                  `protobuf:"varint,16,opt,name=dropped_packets,json=droppedPackets,proto3" json:"dropped_packets,omitempty"`
+	LinkEpoch      string                 `protobuf:"bytes,17,opt,name=link_epoch,json=linkEpoch,proto3" json:"link_epoch,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -755,6 +764,13 @@ func (x *Status) GetDroppedPackets() int64 {
 		return x.DroppedPackets
 	}
 	return 0
+}
+
+func (x *Status) GetLinkEpoch() string {
+	if x != nil {
+		return x.LinkEpoch
+	}
+	return ""
 }
 
 type Device struct {
@@ -1038,12 +1054,13 @@ const file_control_proto_rawDesc = "" +
 	"\x04STOP\x10\x02\x12\x0f\n" +
 	"\vENABLE_DHCP\x10\x03\x12\x0e\n" +
 	"\n" +
-	"PAUSE_DHCP\x10\x04\"}\n" +
+	"PAUSE_DHCP\x10\x04\"\x98\x01\n" +
 	"\rLocalSettings\x12\x16\n" +
 	"\x06config\x18\x01 \x01(\tR\x06config\x12\x10\n" +
 	"\x03lan\x18\x02 \x01(\tR\x03lan\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x03R\brevision\x12&\n" +
-	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\"\xad\x04\n" +
+	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\x12\x19\n" +
+	"\blan_ipv6\x18\x05 \x03(\tR\alanIpv6\"\xad\x04\n" +
 	"\bSettings\x12\x12\n" +
 	"\x04port\x18\x01 \x01(\tR\x04port\x12\x12\n" +
 	"\x04host\x18\x02 \x01(\tR\x04host\x12\x16\n" +
@@ -1079,7 +1096,7 @@ const file_control_proto_rawDesc = "" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x1a\n" +
-	"\boutbound\x18\x04 \x01(\tR\boutbound\"\x8f\x04\n" +
+	"\boutbound\x18\x04 \x01(\tR\boutbound\"\xae\x04\n" +
 	"\x06Status\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -1100,7 +1117,9 @@ const file_control_proto_rawDesc = "" +
 	"\x04dns6\x18\x0e \x01(\tR\x04dns6\x12\x1f\n" +
 	"\vrouter_seen\x18\x0f \x01(\bR\n" +
 	"routerSeen\x12'\n" +
-	"\x0fdropped_packets\x18\x10 \x01(\x03R\x0edroppedPackets\"\xfb\x01\n" +
+	"\x0fdropped_packets\x18\x10 \x01(\x03R\x0edroppedPackets\x12\x1d\n" +
+	"\n" +
+	"link_epoch\x18\x11 \x01(\tR\tlinkEpoch\"\xfb\x01\n" +
 	"\x06Device\x12\x10\n" +
 	"\x03mac\x18\x01 \x01(\tR\x03mac\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x12\x12\n" +

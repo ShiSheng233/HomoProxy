@@ -53,7 +53,8 @@ func TestSwiftControlContract(t *testing.T) {
 	get("command.pb", &cmd)
 	conf := change.GetConfig()
 	if change.Revision != 501 || conf.GetDevices()["00:11:22:33:44:55"].GetAlias() != "客厅电视" ||
-		len(conf.GetRules()) != 1 || conf.GetRules()[0].Mac != "local" || cmd.Action != "snapshot" {
+		len(conf.GetRules()) != 1 || conf.GetRules()[0].Mac != "local" || cmd.Action != "reload" ||
+		len(cmd.LanIpv6) != 2 || cmd.LanIpv6[0] != "2001:db8:87::/64" || cmd.LanIpv6[1] != "fd00:abcd::53/128" {
 		t.Fatal("request mismatch")
 	}
 	_, book, err := profile.BuildTraced(conf, change.SingBox, profile.Input{Local: true})
@@ -67,6 +68,7 @@ func TestSwiftControlContract(t *testing.T) {
 	}}
 	traffic.Connections[0].Outbound = "direct"
 	put("status.pb", &pb.Status{Ready: true, Running: true, Revision: 502, Config: conf, DhcpReady: true, DroppedPackets: 41,
-		Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
+		LinkEpoch: "ethernet-epoch", Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
+	put("local.pb", &pb.LocalSettings{LanIpv6: cmd.LanIpv6})
 	put("reply.pb", &api.TunnelReply{Ok: true, Traffic: traffic})
 }

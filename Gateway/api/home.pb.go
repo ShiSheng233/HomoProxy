@@ -437,6 +437,7 @@ type TunnelCommand struct {
 	Config        string                 `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
 	Lan           string                 `protobuf:"bytes,3,opt,name=lan,proto3" json:"lan,omitempty"`
 	Book          *RouteBook             `protobuf:"bytes,4,opt,name=book,proto3" json:"book,omitempty"`
+	LanIpv6       []string               `protobuf:"bytes,5,rep,name=lan_ipv6,json=lanIpv6,proto3" json:"lan_ipv6,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -495,6 +496,13 @@ func (x *TunnelCommand) GetLan() string {
 func (x *TunnelCommand) GetBook() *RouteBook {
 	if x != nil {
 		return x.Book
+	}
+	return nil
+}
+
+func (x *TunnelCommand) GetLanIpv6() []string {
+	if x != nil {
+		return x.LanIpv6
 	}
 	return nil
 }
@@ -925,12 +933,13 @@ const file_home_proto_rawDesc = "" +
 	"candidates\x18\x03 \x03(\tR\n" +
 	"candidates\x12\x1a\n" +
 	"\bselected\x18\x04 \x01(\tR\bselected\x12!\n" +
-	"\fselected_udp\x18\x05 \x01(\tR\vselectedUdp\"y\n" +
+	"\fselected_udp\x18\x05 \x01(\tR\vselectedUdp\"\x94\x01\n" +
 	"\rTunnelCommand\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\tR\x06config\x12\x10\n" +
 	"\x03lan\x18\x03 \x01(\tR\x03lan\x12&\n" +
-	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\"_\n" +
+	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\x12\x19\n" +
+	"\blan_ipv6\x18\x05 \x03(\tR\alanIpv6\"_\n" +
 	"\vTunnelReply\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12*\n" +

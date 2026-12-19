@@ -24,7 +24,7 @@ message Action {
   Operation operation = 2;
   bool confirmed = 3; // user has turned off original DHCP and preserved old leases
 }
-message LocalSettings { string config = 1; string lan = 2; int64 revision = 3; RouteBook book = 4; }
+message LocalSettings { string config = 1; string lan = 2; int64 revision = 3; RouteBook book = 4; repeated string lan_ipv6 = 5; }
 message Settings {
   string port = 1;
   string host = 2;
@@ -66,6 +66,7 @@ message Status {
   string dns6 = 14;
   bool router_seen = 15;
   int64 dropped_packets = 16;
+  string link_epoch = 17;
 }
 message Device {
   string mac = 1;

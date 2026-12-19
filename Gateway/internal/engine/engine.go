@@ -1,0 +1,308 @@
+// Package engine embeds sing-box for a single packet source. The LAN gateway
+// supplies raw IP packets. The Network Extension supplies its own utun socket.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/group"
+	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
+)
+
+var ErrNotRunning = errors.New("sing-box is not running")
+
+// Engine serializes configuration changes separately from packet delivery.
+// Packets keep flowing while a replacement gateway instance starts.
+type Engine struct {
+	control sync.Mutex
+	active  atomic.Pointer[instance]
+	host    host
+	write   func([]byte) error
+	socket  *tunnelSocket
+	local   bool
+	closed  bool
+	traffic accounting
+	fault   atomic.Pointer[string]
+}
+
+// Keep the system dependencies of the embedded core explicit. In-memory
+// tests replace the protocol registry, interface monitor and egress lookup.
+type host struct {
+	context func(*platform) context.Context
+	lookup  func(string) (*net.Interface, error)
+}
+
+func systemHost() host {
+	return host{
+		context: func(p *platform) context.Context {
+			ctx := include.Context(context.Background())
+			return service.ContextWith[adapter.PlatformInterface](ctx, p)
+		},
+		lookup: net.InterfaceByName,
+	}
+}
+
+type instance struct {
+	core     *box.Box
+	platform *platform
+	config   string
+	cancel   context.CancelFunc
+}
+
+// New creates an in-memory LAN gateway. writePacket can be called concurrently.
+// The packet is valid until writePacket returns. The callback must not re-enter
+// the control methods, which wait for pending writes during shutdown.
+func New(writePacket func([]byte) error) *Engine {
+	return &Engine{host: systemHost(), write: writePacket}
+}
+
+// NewPacketFlow connects Apple's public NEPacketTunnelFlow API using the same
+// IP stack as the gateway. It neither looks up nor opens a kernel tunnel.
+func NewPacketFlow(writePacket func([]byte) error) *Engine {
+	return &Engine{host: systemHost(), write: writePacket, local: true}
+}
+
+// NewTunnel holds its own duplicate of the Network Extension's utun socket.
+// Each core gets a separate, short-lived duplicate to allow rollback.
+func NewTunnel(fd int) (*Engine, error) {
+	socket, err := duplicateTunnel(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{host: systemHost(), socket: socket, local: true}, nil
+}
+
+// Check performs sing-box parsing and construction without starting an
+// interface, opening listeners, or fetching remote rule sets.
+func Check(config string) error {
+	candidate, err := prepare(config, nil)
+	if err != nil {
+		return err
+	}
+	return candidate.close()
+}
+
+func prepare(config string, owner *Engine) (*instance, error) {
+	h := systemHost()
+	if owner != nil {
+		h = owner.host
+	}
+	p := &platform{owner: owner}
+	ctx, cancel := context.WithCancel(h.context(p))
+	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(config))
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("decode sing-box configuration: %w", err)
+	}
+	if owner != nil {
+		if err := h.validateManaged(opts, owner.local); err != nil {
+			cancel()
+			return nil, err
+		}
+	}
+	core, err := box.New(box.Options{Options: opts, Context: ctx})
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("initialize sing-box: %w", err)
+	}
+	if owner != nil {
+		core.Router().AppendTracker(&owner.traffic)
+	}
+	return &instance{core: core, platform: p, cancel: cancel, config: config}, nil
+}
+
+// Both interfaces are externally managed. In particular, an imported profile
+// must never cause a second kernel TUN or take ownership of the host routes.
+func (h host) validateManaged(opts option.Options, local bool) error {
+	if !tun.WithGVisor {
+		return errors.New("sing-box requires the with_gvisor build tag")
+	}
+	if len(opts.Inbounds) != 1 || opts.Inbounds[0].Type != "tun" {
+		return errors.New("expected exactly one managed tun inbound")
+	}
+	in := opts.Inbounds[0].Options.(*option.TunInboundOptions)
+	if in.Stack != "gvisor" || in.AutoRoute || in.AutoRedirect || in.Platform != nil {
+		return errors.New("managed tun requires gvisor and external network configuration")
+	}
+	if len(in.Address) == 0 || in.MTU < 576 || in.MTU > 65535 {
+		return errors.New("managed tun requires an address and an MTU between 576 and 65535")
+	}
+	for _, prefix := range in.Address {
+		if prefix.Addr().Is6() && in.MTU < 1280 {
+			return errors.New("IPv6 requires an MTU of at least 1280")
+		}
+		// A /32 would make the gateway itself the broadcast address in
+		// sing-tun, causing queries sent to its DNS address to bounce back.
+		if !local && prefix.Addr().Is4() && tun.BroadcastAddr([]netip.Prefix{prefix}) == prefix.Addr() {
+			return errors.New("gateway address must be a host on the LAN subnet")
+		}
+	}
+	if !local && (opts.Route == nil || opts.Route.DefaultInterface == "" || opts.Route.AutoDetectInterface) {
+		return errors.New("gateway needs a fixed outbound network interface")
+	}
+	if opts.Route == nil || opts.Route.DefaultInterface == "" {
+		return nil
+	}
+	name := opts.Route.DefaultInterface
+	if strings.HasPrefix(name, "utun") {
+		return errors.New("outbound traffic cannot use a utun interface")
+	}
+	iface, err := h.lookup(name)
+	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return fmt.Errorf("outbound interface %q is unavailable", name)
+	}
+	for _, outbound := range opts.Outbounds {
+		if w, ok := outbound.Options.(option.DialerOptionsWrapper); ok {
+			d := w.TakeDialerOptions()
+			if (d.BindInterface != "" && d.BindInterface != name) || d.Inet4BindAddress != nil || d.Inet6BindAddress != nil {
+				return fmt.Errorf("outbound %q overrides the selected network interface", outbound.Tag)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *instance) close() error {
+	if s.platform.lan != nil {
+		s.platform.lan.retire()
+	}
+	s.cancel()
+	return s.core.Close()
+}
+
+// StartOrReload starts a new instance or updates an existing one. A failed
+// replacement leaves the old gateway serving traffic. A utun must have only
+// one reader, so on a failed start it is reopened with the previous config.
+func (e *Engine) StartOrReload(config string) error {
+	e.control.Lock()
+	defer e.control.Unlock()
+	if e.closed {
+		return net.ErrClosed
+	}
+	if e.socket == nil && e.write == nil {
+		return e.fail(errors.New("missing LAN packet writer"))
+	}
+	old := e.active.Load()
+	if old != nil && old.config == config {
+		e.fault.Store(nil)
+		return nil
+	}
+	next, err := prepare(config, e)
+	if err != nil {
+		return e.fail(err)
+	}
+	if old != nil && e.socket != nil {
+		e.active.Store(nil)
+		if err := old.close(); err != nil {
+			_ = next.close()
+			return e.restore(old.config, fmt.Errorf("close old tunnel: %w", err))
+		}
+	}
+	// box.Start closes its own resources on failure.
+	if err := next.core.Start(); err != nil {
+		next.cancel()
+		err = fmt.Errorf("start sing-box: %w", err)
+		if old != nil && e.socket != nil {
+			return e.restore(old.config, err)
+		}
+		return e.fail(err)
+	}
+	e.fault.Store(nil)
+	e.active.Store(next)
+	if old != nil && e.socket == nil {
+		if err := old.close(); err != nil {
+			// The new configuration is already live. Surface cleanup failures
+			// without telling the caller to roll back a successful update.
+			e.fail(fmt.Errorf("close previous gateway: %w", err))
+		}
+	}
+	return nil
+}
+
+func (e *Engine) restore(config string, cause error) error {
+	old, err := prepare(config, e)
+	if err == nil {
+		err = old.core.Start()
+		if err == nil {
+			e.active.Store(old)
+			return e.fail(cause)
+		}
+		old.cancel()
+	}
+	return e.fail(errors.Join(cause, fmt.Errorf("restore previous tunnel: %w", err)))
+}
+
+// Input consumes one packet starting at its IPv4 or IPv6 header. The caller
+// may reuse the buffer immediately after return.
+func (e *Engine) Input(packet []byte) error {
+	current := e.active.Load()
+	if current == nil {
+		return ErrNotRunning
+	}
+	if current.platform.lan == nil {
+		return errors.New("the local tunnel reads packets directly from utun")
+	}
+	return current.platform.lan.inject(packet)
+}
+
+// Select changes only a manual selector. Automatic groups remain managed
+// by sing-box and cannot be forced into an inconsistent state.
+func (e *Engine) Select(tag, outbound string) error {
+	e.control.Lock()
+	defer e.control.Unlock()
+	current := e.active.Load()
+	if current == nil {
+		return ErrNotRunning
+	}
+	ob, _ := current.core.Outbound().Outbound(tag)
+	g, ok := ob.(*group.Selector)
+	if !ok {
+		return e.fail(fmt.Errorf("no manual selector named %q", tag))
+	}
+	if !slices.Contains(g.All(), outbound) || !g.SelectOutbound(outbound) {
+		return e.fail(fmt.Errorf("outbound %q is not a candidate for %q", outbound, tag))
+	}
+	e.fault.Store(nil)
+	return nil
+}
+
+func (e *Engine) fail(err error) error {
+	message := err.Error()
+	e.fault.Store(&message)
+	return err
+}
+
+// Close is idempotent. A closed Engine must be replaced before starting again.
+func (e *Engine) Close() error {
+	e.control.Lock()
+	defer e.control.Unlock()
+	if e.closed {
+		return nil
+	}
+	e.closed = true
+	var err error
+	if current := e.active.Swap(nil); current != nil {
+		err = current.close()
+	}
+	if e.socket != nil {
+		err = errors.Join(err, e.socket.close())
+	}
+	if err != nil {
+		return e.fail(err)
+	}
+	return nil
+}

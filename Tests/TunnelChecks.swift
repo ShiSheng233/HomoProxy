@@ -40,6 +40,14 @@ import NetworkExtension
         try require(settings.dnsSettings?.servers.first == "172.19.0.2", "IPv4 DNS")
         try require(layout.resolvers.count == 2 && IPv6Address(layout.resolvers[1]) == IPv6Address("fdfe:dcba:9876::2"), "IPv6 DNS")
 
+        let protected = try TunnelLayout(config: profile([v4, v6]), lan:"192.168.41.0/24", lan6:["2001:db8:99::/64","fd00:3::53/128"])
+        let protected6 = protected.settings().ipv6Settings?.excludedRoutes ?? []
+        try require(protected6.contains { $0.destinationAddress == "2001:db8:99::" && $0.destinationNetworkPrefixLength == 64 }, "physical LAN IPv6 excluded")
+        try require(protected6.contains { $0.destinationAddress == "fd00:3::53" && $0.destinationNetworkPrefixLength == 128 }, "gateway IPv6 DNS excluded")
+        for invalid in ["::/0","fd00::/8","ff00::/64","fdfe:dcba:9876::/64","fdfe:dcba:9876::2/128","fe80::/64","2001:db8:99::1/64"] {
+            let invalid = try? TunnelLayout(config: profile([v4, v6]), lan:"192.168.41.0/24", lan6:[invalid])
+            try require(invalid == nil,"overlapping or invalid excluded prefixes")
+        }
         let alternate = try TunnelLayout(config: profile(["10.253.255.1/30"]), lan: "172.19.0.0/16")
         try require(alternate.resolvers == ["10.253.255.2"], "fallback address")
         try require(alternate.settings().ipv6Settings == nil, "IPv4-only profile")

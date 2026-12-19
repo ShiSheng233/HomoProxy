@@ -62,10 +62,32 @@ struct TunnelLayout: Equatable {
     private let ipv4: IPv4Subnet
     private let ipv6: String?
     private let lan: IPv4Subnet?
+    private struct IPv6Subnet: Equatable {
+        let address: String
+        let length: Int
+        init(_ value:String, tunnel:String?) throws {
+            let pair = value.split(separator: "/",omittingEmptySubsequences:false)
+            guard pair.count == 2, let address = IPv6Address(String(pair[0])), address.interface == nil,
+                  let length = Int(pair[1]), (48...128).contains(length),
+                  address.isUniqueLocal || address.rawValue.first.map({ $0 & 0xe0 == 0x20 }) == true
+            else { throw TunnelFailure.profile }
+            let bytes = address.rawValue
+            for bit in length..<128 where (bytes[bit/8] & (128 >> (bit%8))) != 0 { throw TunnelFailure.profile }
+            if let tunnel, let local = IPv6Address(tunnel) {
+                let other = local.rawValue
+                if (0..<min(length,126)).allSatisfy({ i in
+                    ((bytes[i/8] ^ other[i/8]) & (128 >> (i%8))) == 0
+                }) { throw TunnelFailure.overlap }
+            }
+            self.address = String(pair[0])
+            self.length = length
+        }
+    }
+    private let additionalExclusions: [IPv6Subnet]
     let resolvers: [String]
     let mtu: Int
 
-    init(config: String, lan: String) throws {
+    init(config: String, lan: String, lan6: [String] = []) throws {
         guard config.utf8.count <= Self.configLimit, !config.utf8.contains(0),
               let profile = try? JSONDecoder().decode(Profile.self, from: Data(config.utf8)),
               profile.inbounds.count == 1, let inbound = profile.inbounds.first,
@@ -100,6 +122,9 @@ struct TunnelLayout: Equatable {
         } else {
             ipv6 = nil
         }
+        guard lan6.count <= 128 else { throw TunnelFailure.profile }
+        let local6 = ipv6
+        additionalExclusions = try lan6.map { try IPv6Subnet($0,tunnel: local6) }
         resolvers = dns
     }
 
@@ -127,6 +152,9 @@ struct TunnelLayout: Equatable {
                 NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10),
                 NEIPv6Route(destinationAddress: "ff00::", networkPrefixLength: 8)
             ]
+            v6.excludedRoutes = (v6.excludedRoutes ?? []) + additionalExclusions.map {
+                NEIPv6Route(destinationAddress: $0.address, networkPrefixLength: NSNumber(value:$0.length))
+            }
             settings.ipv6Settings = v6
         }
         let dns = NEDNSSettings(servers: resolvers)

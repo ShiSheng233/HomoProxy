@@ -17,13 +17,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         completionHandler: @escaping (Error?) -> Void
     ) {
         let config = options?["config"] as? String
+        let prefixes = options?["lan6"] as? [String] ?? []
         let catalog = options?["book"] as? Data
         let lan = options?["lan"] as? String ?? ""
         control.async { [self] in
             guard self.pump == nil else { return completionHandler(TunnelFailure.busy) }
             guard let config, let catalog, catalog.count <= (4 << 20), let book = try? HP_RouteBook(serializedBytes: catalog) else { return completionHandler(TunnelFailure.profile) }
             do {
-                let next = try TunnelLayout(config: config, lan: lan)
+                let next = try TunnelLayout(config: config, lan: lan,lan6:prefixes)
                 let pump = PacketPump(self.packetFlow) { [weak self] token in
                     self?.outputFailed(token)
                 }
@@ -102,7 +103,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 respond(reply)
             case "reload":
                 do {
-                    let next = try TunnelLayout(config: request.config, lan: request.lan)
+                    let next = try TunnelLayout(config: request.config, lan: request.lan,lan6:request.lanIpv6)
                     if next == layout {
                         try TunnelCore.reload(request.config, book: request.book)
                         respond(.success)

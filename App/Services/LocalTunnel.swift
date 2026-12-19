@@ -65,10 +65,14 @@ import SystemExtensions
         do {
             let existing = try await Self.existingManager()
             entry = existing ?? NETunnelProviderManager()
-            if existing == nil || !entry.isEnabled {
+            let previous = entry.protocolConfiguration as? NETunnelProviderProtocol
+            if existing == nil || !entry.isEnabled || previous?.includeAllNetworks == true || previous?.enforceRoutes == true || previous?.excludeLocalNetworks != true {
                 let settings = NETunnelProviderProtocol()
                 settings.providerBundleIdentifier = Self.identifier
                 settings.serverAddress = "HomoProxy"
+                settings.includeAllNetworks = false
+                settings.enforceRoutes = false
+                settings.excludeLocalNetworks = true
                 // The profile may contain credentials. Pass it to the
                 // provider only as a transient start option.
                 entry.protocolConfiguration = settings
@@ -91,7 +95,7 @@ import SystemExtensions
             throw Validation.message("本机代理尚未就绪，请稍后重试。")
         }
         do {
-            try session.startTunnel(options: ["config": config.config as NSString, "lan": config.lan as NSString, "book": try config.book.serializedData() as NSData])
+            try session.startTunnel(options: ["config": config.config as NSString, "lan": config.lan as NSString, "book": try config.book.serializedData() as NSData, "lan6": config.lanIpv6 as NSArray])
         } catch {
             activated = false
             throw Validation.message("无法启动本机代理，请检查网络扩展和 VPN 权限。")
@@ -121,6 +125,7 @@ import SystemExtensions
         command.action = "reload"
         command.config = config.config
         command.lan = config.lan
+        command.lanIpv6 = config.lanIpv6
         command.book = config.book
         _ = try await exchange(command, timeout: .seconds(25))
     }

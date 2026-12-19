@@ -162,9 +162,8 @@ import UniformTypeIdentifiers
     }
     @objc private func switchNode(_ button: NSPopUpButton) {
         guard let group = button.identifier?.rawValue, let target = button.titleOfSelectedItem else { return }
-        var next = model.workspace
-        next.settings.selections[group] = target
-        save(next)
+        let model = model
+        model.run { try await model.selectNode(group:group,node:target) }
     }
     private func edit(_ index: Int?) {
         let original = index.map { model.settings.rules[$0] } ?? RoutingRule()

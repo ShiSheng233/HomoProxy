@@ -451,6 +451,28 @@ enum ViewModelChecks {
         try expect(!model.busy && problems.count == 1, "取消被当作故障或界面一直忙碌")
     }
 
+    private static func shortcuts() async throws {
+        let h = Household(configured())
+        try await h.model.connect()
+        var snapshot = h.model.status
+        snapshot.running = true
+        snapshot.traffic.groups = [
+            HP_Group.with { $0.tag = "family"; $0.type = "selector"; $0.candidates = ["studio","direct"] },
+            HP_Group.with { $0.tag = "auto"; $0.type = "urltest"; $0.candidates = ["studio","direct"] }
+        ]
+        snapshot.devices = [HP_Device.with { $0.mac = laptop; $0.hostname = "客厅电视"; $0.ipv4 = "192.168.60.91" }]
+        h.model.receive(snapshot)
+        try expect(h.model.manualGroups.map(\.tag) == ["family"],"自动选择组不应提供手动切换")
+        try expect(Set(h.model.deviceShortcuts.map(\.title)).count == 3,"同名设备未区分")
+        try await rejects("菜单允许不存在的节点") { try await h.model.selectNode(group:"family",node:"absent") }
+        try await h.model.selectNode(group:"family",node:"direct")
+        try expect(h.model.settings.selections["family"] == "direct","菜单切换未保存")
+        let notice = try await h.model.toggleDevice(television)
+        try expect(notice.contains("等 DHCP"),"暂停期间不应立即重连")
+        try expect(h.model.settings.devices[television]?.managed == false,"菜单接管未同步")
+        try expect(h.model.settings.devices[television]?.alias == "客厅电视","菜单切换覆盖了设备别名")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
@@ -463,6 +485,7 @@ enum ViewModelChecks {
         try devicesAndMenu()
         try await offlineEdits()
         try await commands()
+        try await shortcuts()
         try await synchronizedSave()
         try await failedSaves()
         try await singleAction()

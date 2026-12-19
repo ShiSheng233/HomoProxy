@@ -28,3 +28,47 @@ extension HomeViewModel {
                       tunnel: tunnel.connected, fault: status.fault)
     }
 }
+
+struct DeviceShortcut {
+    let id: String
+    let title: String
+    let selected: Bool
+    let icon: String
+}
+
+extension HomeViewModel {
+    var deviceShortcuts: [DeviceShortcut] {
+        let list = devices
+        let counts = Dictionary(grouping:list) { $0.title(settings.devices[$0.mac] ?? Policy()) }
+        return list.map { device in
+            let policy = settings.devices[device.mac] ?? Policy()
+            let title = device.title(policy)
+            let suffix = counts[title, default: []].count > 1 ? " (\(device.ipv4.isEmpty ? device.mac : device.ipv4))" : ""
+            return DeviceShortcut(id:device.mac,title:String(title.prefix(36)) + suffix,selected:policy.managed,icon:policy.icon)
+        }
+    }
+
+    var manualGroups: [HP_Group] {
+        let traffic = running ? status.traffic : localTraffic
+        return traffic.groups.filter { $0.type == "selector" && !$0.candidates.isEmpty }
+    }
+
+    func toggleDevice(_ id: String) async throws -> String {
+        guard connected, let shortcut = deviceShortcuts.first(where: { $0.id == id }) else {
+            throw Validation.message("设备状态已更改，请重新选择。")
+        }
+        var next = workspace
+        next.settings.devices[id,default:Policy()].managed = !shortcut.selected
+        try await save(next)
+        return reconnectNotice
+    }
+
+    func selectNode(group: String, node: String) async throws {
+        guard connected, let options = manualGroups.first(where:{ $0.tag == group }), options.candidates.contains(node) else {
+            throw Validation.message("节点不可用，请刷新策略组。")
+        }
+        var next = workspace
+        next.settings.selections[group] = node
+        try await save(next)
+    }
+}

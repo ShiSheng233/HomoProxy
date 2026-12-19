@@ -95,6 +95,49 @@ import UserNotifications
         item.image = NSImage(systemSymbolName: page.icon, accessibilityDescription: nil)
     }
 
+    @objc private func toggleDevice(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        NSApp.activate()
+        model.run { UI.message(try await self.model.toggleDevice(id)) }
+    }
+
+    @objc private func selectNode(_ sender: NSMenuItem) {
+        guard let group = sender.representedObject as? String else { return }
+        let target = sender.title
+        model.run { try await self.model.selectNode(group:group,node:target) }
+    }
+
+    private func addShortcuts(to menu: NSMenu) {
+        let devices = model.deviceShortcuts
+        if !devices.isEmpty {
+            let choices = NSMenu(title:"设备接管")
+            choices.autoenablesItems = false
+            for device in devices {
+                let item = choices.addItem(withTitle:device.title,action:#selector(toggleDevice(_:)),keyEquivalent:"")
+                item.target = self
+                item.representedObject = device.id
+                item.image = NSImage(systemSymbolName:device.icon,accessibilityDescription:nil)
+                item.toolTip = device.id
+                item.isEnabled = model.connected && !model.busy
+                item.state = device.selected ? .on : .off
+            }
+            menu.addItem(withTitle:choices.title,action:nil,keyEquivalent:"").submenu = choices
+        }
+        for group in model.manualGroups {
+            let options = NSMenu(title:group.tag)
+            options.autoenablesItems = false
+            for candidate in group.candidates {
+                let item = options.addItem(withTitle:candidate,action:#selector(selectNode(_:)),keyEquivalent:"")
+                item.target = self
+                item.representedObject = group.tag
+                item.state = candidate == group.selected ? .on : .off
+                item.isEnabled = model.connected && !model.busy
+            }
+            menu.addItem(withTitle:group.tag,action:nil,keyEquivalent:"").submenu = options
+        }
+        if !devices.isEmpty || !model.manualGroups.isEmpty { menu.addItem(.separator()) }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.autoenablesItems = false
@@ -106,9 +149,10 @@ import UserNotifications
             }
             menu.addItem(.separator())
             menu.addItem(withTitle: "打开 HomoProxy", action: #selector(openPage(_:)), keyEquivalent: "").target = self
-            for page in [Page.devices, .gateway, .profile, .logs] { addPage(page, to: menu) }
+            for page in [Page.devices, .connections, .gateway, .profile, .rules, .logs] { addPage(page, to: menu) }
             menu.addItem(.separator())
         }
+        addShortcuts(to: menu)
         let actions = [
             (values.gatewayTitle, #selector(toggleHome), true),
             (values.dhcpTitle, #selector(toggleDHCP), values.dhcpAllowed),

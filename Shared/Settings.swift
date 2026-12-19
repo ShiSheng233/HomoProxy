@@ -139,7 +139,6 @@ struct VendorIndex {
 struct ProxyProfile {
     static let direct = """
     {
-      "dns": {"servers": [{"type":"udp","tag":"upstream","server":"1.1.1.1"}]},
       "outbounds": [{"type":"direct","tag":"direct"}],
       "route": {"final":"direct"}
     }

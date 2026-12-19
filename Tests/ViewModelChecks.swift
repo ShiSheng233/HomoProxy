@@ -98,6 +98,7 @@ private final class RecordingProxy: LocalProxy {
     var connected = false
     var title: String { connected ? "模拟已连接" : "模拟未连接" }
     var failedReloads: Set<Int> = []
+    var failSnapshot = false
     var duringStart: (@MainActor () async -> Void)?
     private(set) var starts: [HP_LocalSettings] = []
     private(set) var reloads: [HP_LocalSettings] = []
@@ -116,7 +117,13 @@ private final class RecordingProxy: LocalProxy {
         if failedReloads.contains(reloads.count) { throw Validation.message("模拟本机更新失败") }
     }
     func stop() { stops += 1; connected = false }
-    func snapshot() async throws -> HP_Traffic { HP_Traffic.with { $0.running = connected } }
+    func snapshot() async throws -> HP_Traffic {
+        if failSnapshot { throw Validation.message("模拟快照失败") }
+        return HP_Traffic.with {
+            $0.running = connected
+            $0.connections = [HP_Flow.with { $0.id = 1; $0.active = true }]
+        }
+    }
 }
 
 private final class MemoryWorkspace: WorkspaceStore {
@@ -478,8 +485,9 @@ enum ViewModelChecks {
         try await h.model.connect()
         var snapshot = h.model.status
         snapshot.running = true
+        snapshot.traffic.running = true
         snapshot.traffic.groups = [
-            HP_Group.with { $0.tag = "family"; $0.type = "selector"; $0.candidates = ["studio","direct"] },
+            HP_Group.with { $0.tag = "family"; $0.type = "selector"; $0.candidates = ["studio","direct"]; $0.selected = "studio" },
             HP_Group.with { $0.tag = "auto"; $0.type = "urltest"; $0.candidates = ["studio","direct"] }
         ]
         snapshot.devices = [HP_Device.with { $0.mac = laptop; $0.hostname = "客厅电视"; $0.ipv4 = "192.168.60.91" }]
@@ -493,6 +501,97 @@ enum ViewModelChecks {
         try expect(notice.contains("等 DHCP"),"暂停期间不应立即重连")
         try expect(h.model.settings.devices[television]?.managed == false,"菜单接管未同步")
         try expect(h.model.settings.devices[television]?.alias == "客厅电视","菜单切换覆盖了设备别名")
+    }
+
+    private static func offlineDraftRecovery() async throws {
+        let original = configured()
+        let h = Household(original)
+        try await h.model.command(.start)
+        let offline = HomeViewModel(gateway:h.gateway,store:h.store,tunnel:h.proxy)
+        var draft = original
+        draft.settings.first = "192.168.60.40"
+        _ = try await offline.save(draft)
+        draft.settings.leaseHours = 6
+        _ = try await offline.save(draft)
+        let persisted = try JSONDecoder().decode(Workspace.self,from:JSONEncoder().encode(h.store.value))
+        let reopened = HomeViewModel(gateway:h.gateway,store:MemoryWorkspace(persisted),tunnel:h.proxy)
+        try expect(reopened.needsApply, "重启后忘记离线修改")
+        try await reopened.connect()
+        try expect(reopened.settings.first == draft.settings.first && reopened.displayedSettings == original.settings.wire,
+                   "把尚未生效的地址池显示为实际配置")
+        try expect(!reopened.menu.dhcpAllowed, "配置未同步时可启用 DHCP")
+        try await rejects("离线草稿可直接开启后台旧地址池") { try await reopened.command(.enableDhcp,confirmed:true) }
+        h.proxy.connected = true
+        h.proxy.failedReloads = [1]
+        try await rejects("应用失败没有保留草稿") { _ = try await reopened.save(reopened.workspace) }
+        let changes = await h.gateway.changes
+        try expect(changes.last?.config == original.settings.wire && reopened.needsApply,
+                   "回退时错误地应用了离线草稿")
+        _ = try await reopened.save(reopened.workspace)
+        try expect(!reopened.needsApply && reopened.menu.dhcpAllowed && reopened.displayedSettings == draft.settings.wire,
+                   "重新应用后仍被标记为草稿")
+        var alone = reopened.status
+        alone.config = original.settings.wire
+        alone.dhcpEnabled = true
+        alone.desiredRunning = true
+        alone.running = false
+        reopened.receive(alone)
+        try expect(reopened.needsApply && reopened.homeRequested && reopened.menu.dhcpAllowed &&
+                   reopened.menu.gatewayTitle == "停止并取消恢复", "掉线期间不能撤销 DHCP 或取消恢复")
+        try await reopened.command(.pauseDhcp)
+        try await reopened.command(.stop)
+        try expect(!reopened.homeRequested, "用户停止后仍等待恢复")
+    }
+
+    private static func refreshDuringOperation() async throws {
+        var w = configured()
+        w.autoUpdate = true
+        w.subscription = subscription
+        let changed = profile.replacingOccurrences(of:"192.0.2.100",with:"192.0.2.101")
+        func waitForIdle(_ model: HomeViewModel) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while model.busy || model.fetchingSubscription {
+                guard ContinuousClock.now < deadline else { throw Failure(description:"订阅未完成") }
+                await Task.yield()
+            }
+        }
+        for action in ["pause","stop","edit","same","invalid"] {
+            let h = Household(w)
+            try await h.model.command(.start)
+            try await h.model.command(.enableDhcp,confirmed:true)
+            let (stream, continuation) = AsyncStream<String>.makeStream()
+            defer { continuation.finish() }
+            var notes: [String] = []
+            h.model.notify = { notes.append($0) }
+            h.model.refreshSubscriptionIfDue { _ in
+                for await value in stream { return value }
+                throw CancellationError()
+            }
+            try expect(h.model.fetchingSubscription && !h.model.busy, "下载占用了服务操作")
+            switch action {
+            case "pause": try await h.model.command(.pauseDhcp)
+            case "stop": try await h.model.command(.stop)
+            case "edit":
+                var newer = h.model.workspace
+                newer.subscription = "https://profiles.example.invalid/new"
+                _ = try await h.model.save(newer)
+            default: break
+            }
+            continuation.yield(action == "invalid" ? "{}" : changed)
+            try await waitForIdle(h.model)
+            try expect(h.model.workspace.profile == (action == "same" ? changed : profile),
+                       "下载结果覆盖了新状态或没有正确应用")
+            try expect(notes.isEmpty == (action != "invalid"), "订阅失败没有给出准确提示")
+            if action == "pause" { try expect(!h.model.status.dhcpEnabled, "下载时无法暂停 DHCP") }
+            if action == "stop" { try expect(!h.model.running, "下载后错误地重启了网关") }
+        }
+        let local = Household(configured())
+        local.proxy.connected = true
+        await local.model.refreshLocalTraffic()
+        try expect(local.model.localTraffic.connections.count == 1, "本机连接未显示")
+        local.proxy.failSnapshot = true
+        await local.model.refreshLocalTraffic()
+        try expect(local.model.localTraffic.connections.isEmpty, "读取失败后仍显示旧连接")
     }
 
     #if DEBUG
@@ -648,6 +747,8 @@ enum ViewModelChecks {
         try await commands()
         try await localPathTransitions()
         try await shortcuts()
+        try await offlineDraftRecovery()
+        try await refreshDuringOperation()
         try await synchronizedSave()
         try await failedSaves()
         try await singleAction()

@@ -1,6 +1,12 @@
 import Foundation
 
 struct Workspace: Codable, Equatable {
+    /// An offline edit is a draft until the service accepts it. Keep one
+    /// non-recursive baseline for rollback, even across application restarts.
+    struct Applied: Codable, Equatable {
+        let settings: GatewaySettings
+        let profile: String
+    }
     var settings = GatewaySettings()
     var profile = ProxyProfile.direct
     var subscription = ""
@@ -8,6 +14,7 @@ struct Workspace: Codable, Equatable {
     var updated: Date?
     var previousProfile: String?
     var removeSubscriptionInbounds: Bool?
+    var pendingBaseline: Applied?
 }
 
 protocol WorkspaceStore {

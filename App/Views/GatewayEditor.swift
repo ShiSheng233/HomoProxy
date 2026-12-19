@@ -144,8 +144,8 @@ import SystemConfiguration
             updatePorts(preserving: old)
             if old.isEmpty && address.stringValue.isEmpty { populate() }
         }
-        port.isEnabled = !model.running && !knownPorts.isEmpty
-        port.toolTip = model.running ? "请先停止家庭服务，再切换网口" : nil
+        port.isEnabled = !model.homeRequested && !knownPorts.isEmpty
+        port.toolTip = model.homeRequested ? "请先停止家庭服务，再切换网口" : nil
         saveButton.isEnabled = !model.busy
     }
 
@@ -199,7 +199,7 @@ import SystemConfiguration
         saving = active
         let controls: [NSControl] = [address, mask, router, vm, dns, first, last, exclude, hours, ipv6, cancelButton, saveButton]
         for control in controls { control.isEnabled = !active }
-        port.isEnabled = !active && !model.running && !knownPorts.isEmpty
+        port.isEnabled = !active && !model.homeRequested && !knownPorts.isEmpty
         saveButton.title = active ? "保存中…" : "保存"
     }
 
@@ -220,7 +220,9 @@ import SystemConfiguration
         c.excluded = exclude.stringValue.components(separatedBy: CharacterSet(charactersIn: ",， ")).map(\.trimmed).filter { !$0.isEmpty }
         do {
             next.settings = try c.validated()
-            if model.running && c.networkKey != model.settings.networkKey {
+            let applied = model.displayedSettings
+            if model.homeRequested && (c.port != applied.port || c.host != applied.host ||
+                c.prefix != Int(applied.prefix) || c.vm != applied.vm || c.router != applied.router) {
                 throw Validation.message("请先停止家庭服务，再更改网口或网关地址。")
             }
         } catch {
@@ -232,7 +234,7 @@ import SystemConfiguration
             else if !(1...168).contains(c.leaseHours) { hours.selectText(nil) }
             return
         }
-        let old = model.settings
+        let old = model.displayedSettings
         if !model.isPreview && model.running && model.status.dhcpReady &&
             (old.first != c.first || old.last != c.last || old.excluded != c.excluded) {
             guard UI.answer("更改地址范围？", message: "设备下次续租时可能需要重新连接。", accept: "更改范围") else { return }

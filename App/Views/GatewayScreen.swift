@@ -107,7 +107,7 @@ import ServiceManagement
     }
 
     private func authorize() {
-        guard !model.isPreview, !model.busy, !model.running else { return }
+        guard !model.isPreview, !model.busy, !model.homeRequested else { return }
         authorizationIssue = ""
         if ServiceClient.service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
@@ -116,7 +116,7 @@ import ServiceManagement
         if ServiceClient.service.status == .enabled {
             if !model.connected { model.observe(); return }
             guard UI.answer("移除后台服务？", message: "设备设置与历史记录将保留。", accept: "移除", destructive: true),
-                  model.connected, !model.running else { return }
+                  model.connected, !model.homeRequested else { return }
             model.run { try await ServiceClient.service.unregister() }
             return
         }
@@ -131,7 +131,7 @@ import ServiceManagement
     }
 
     private func showSettings() {
-        let c = model.settings
+        let c = model.displayedSettings
         let selected = model.status.ports.first { $0.kind == "ethernet" && $0.name == c.port }
         let portName = selected.map(GatewayEditor.portTitle) ?? (c.port.isEmpty ? "未设置" : c.port)
         let values: [(NSTextField, String)] = [
@@ -160,17 +160,20 @@ import ServiceManagement
         hardware.stringValue = model.connected && !model.status.vmMac.isEmpty ? "VM 网卡  " + model.status.vmMac.uppercased() : ""
         if model.connected { authorizationIssue = "" }
         let issue = model.connected ? model.status.fault : authorizationIssue
-        fault.stringValue = !issue.isEmpty ? issue : model.needsApply ? "已保存到本机，尚未应用。" : ""
+        let pending = model.homeRequested && model.status.hasConfig
+            ? "当前显示后台设置。本机修改待应用，请解锁编辑并保存。"
+            : "已保存到本机，尚未应用。"
+        fault.stringValue = [issue, model.needsApply ? pending : ""].filter { !$0.isEmpty }.joined(separator:"\n")
         fault.isHidden = fault.stringValue.isEmpty
         toggle.title = model.menu.dhcpTitle
         toggle.isEnabled = model.menu.dhcpAllowed && !model.busy && !model.isPreview
         if model.isPreview { install.isEnabled = false; install.title = "已授权"; return }
         switch ServiceClient.service.status {
         case .requiresApproval: install.title = "前往系统设置"
-        case .enabled: install.title = !model.connected ? "重新连接" : model.running ? "已授权" : "移除后台服务"
+        case .enabled: install.title = !model.connected ? "重新连接" : model.homeRequested ? "已授权" : "移除后台服务"
         default: install.title = "授权后台服务"
         }
-        install.isEnabled = !model.busy && !model.running
+        install.isEnabled = !model.busy && !model.homeRequested
     }
 }
 

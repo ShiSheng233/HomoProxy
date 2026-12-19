@@ -77,9 +77,11 @@ import UserNotifications
     }
 
     @objc func toggleHome() {
-        if model.running {
+        if model.homeRequested {
             NSApp.activate()
-            guard UI.answer("停止家庭服务？", message: "DHCP 和 VM 网关将一起停止。已接管设备可能断网。", accept: "停止", destructive: true) else { return }
+            let reason = model.running ? "DHCP 和 VM 网关将一起停止。已接管设备可能断网。" :
+                "网口恢复后，家庭服务和 DHCP 将保持关闭。"
+            guard UI.answer("停止家庭服务？", message:reason,accept:"停止",destructive:true) else { return }
             model.run { try await self.model.command(.stop) }
         } else if !model.connected || (try? model.settings.validated()) == nil {
             show(.gateway)
@@ -91,9 +93,15 @@ import UserNotifications
         NSApp.activate()
         let pausing = model.status.dhcpEnabled
         if pausing {
-            guard UI.answer("暂停 DHCP？", message: "设备将无法获取或续用地址。网关继续运行。", accept: "暂停", destructive: true) else { return }
+            let reason = model.running ? "设备将无法获取或续用地址。网关继续运行。" :
+                "网口恢复后，网关只转发流量，DHCP 保持暂停。"
+            guard UI.answer("暂停 DHCP？", message:reason,accept:"暂停",destructive:true) else { return }
         } else {
-            guard UI.answer("启用 DHCP？", message: "请确认原路由器已关闭 DHCP，地址池不与旧租约冲突。", accept: "已确认，启用") else { return }
+            var message = "请确认 Mac 已使用固定 IP，主路由器已关闭 DHCP，新地址池避开了旧租约。"
+            if !model.status.traffic.running {
+                message += "\n\n代理尚未就绪，已接管设备可能无法上网。直连设备仍使用主路由器。"
+            }
+            guard UI.answer("启用 DHCP？",message:message,accept:"已确认，启用") else { return }
         }
         model.run { try await self.model.command(pausing ? .pauseDhcp : .enableDhcp, confirmed: !pausing) }
     }
@@ -150,7 +158,7 @@ import UserNotifications
                 item.target = self
                 item.representedObject = group.tag
                 item.state = candidate == group.selected ? .on : .off
-                item.isEnabled = model.connected && !model.busy
+                item.isEnabled = !model.busy
             }
             menu.addItem(withTitle:group.tag,action:nil,keyEquivalent:"").submenu = options
         }

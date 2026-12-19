@@ -9,12 +9,15 @@ struct MenuViewModel: Equatable {
     let icon: String
     let summary: String
 
-    init(connected: Bool, running: Bool, ready: Bool, dhcp: Bool, tunnel: Bool, fault: String) {
-        gatewayTitle = running && connected ? "停止家庭服务" : "启动家庭服务"
+    init(connected: Bool, running: Bool, ready: Bool, dhcp: Bool, tunnel: Bool, fault: String,
+         desiredRunning: Bool = false, needsApply: Bool = false) {
+        let recovering = connected && desiredRunning && !running
+        gatewayTitle = recovering ? "停止并取消恢复" : running && connected ? "停止家庭服务" : "启动家庭服务"
         dhcpTitle = dhcp ? "暂停 DHCP" : "启用 DHCP"
         tunnelTitle = tunnel ? "停止本机代理" : "启动本机代理"
-        dhcpAllowed = connected && running && (ready || dhcp)
+        dhcpAllowed = connected && (dhcp || (running && ready && !needsApply))
         if !connected { icon = "network.slash"; summary = "家庭服务未连接" }
+        else if recovering { icon = "clock"; summary = "等待网关恢复" }
         else if !fault.isEmpty { icon = "exclamationmark.triangle"; summary = "网关异常" }
         else if !running { icon = "network"; summary = "家庭服务已停止" }
         else if !ready { icon = "clock"; summary = "网关启动中" }
@@ -25,7 +28,8 @@ struct MenuViewModel: Equatable {
 extension HomeViewModel {
     var menu: MenuViewModel {
         MenuViewModel(connected: connected, running: status.running, ready: status.ready, dhcp: status.dhcpEnabled,
-                      tunnel: tunnel.connected, fault: status.fault)
+                      tunnel: tunnel.connected, fault: status.fault,
+                      desiredRunning: status.desiredRunning, needsApply: needsApply)
     }
 }
 

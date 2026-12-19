@@ -38,8 +38,13 @@ enum Page: String, CaseIterable {
     }
     private(set) var connected = false
     private(set) var busy = false
-    private(set) var localTraffic = HP_Traffic()
-    private(set) var needsApply = false
+    private var latestLocal = HP_Traffic()
+    var localTraffic: HP_Traffic { tunnel.connected ? latestLocal : HP_Traffic() }
+    private var syncFailed = false
+    var needsApply: Bool {
+        syncFailed || workspace.pendingBaseline != nil ||
+            (connected && status.hasConfig && status.config != settings.wire)
+    }
     private(set) var startupIssue = ""
     private(set) var foreground = true
     private var observing = false
@@ -51,6 +56,8 @@ enum Page: String, CaseIterable {
     private var watchTask: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var lastRefresh = Date.distantPast
+    private var subscriptionTask: Task<Void, Never>?
+    var fetchingSubscription: Bool { subscriptionTask != nil }
     private var lastIssue = ""
     private var localIssue = ""
     private var actionInProgress = false
@@ -115,10 +122,16 @@ enum Page: String, CaseIterable {
     }
     var settings: GatewaySettings { workspace.settings }
     var running: Bool { connected && status.running }
+    var homeRequested: Bool { connected && (status.desiredRunning || status.running) }
+    var displayedSettings: HP_Settings {
+        homeRequested && status.hasConfig ? status.config : settings.wire
+    }
     var tags: [String] { (try? ProxyProfile(workspace.profile).tags) ?? [] }
     var serviceName: String {
         guard connected else { return "未连接" }
+        if status.desiredRunning && !status.running { return "等待网口恢复" }
         if !status.running { return status.fault.isEmpty ? "已停止" : "启动失败" }
+        if status.ready && status.hasTraffic && !status.traffic.running { return "代理未就绪" }
         return status.ready ? "运行中" : "等待就绪"
     }
     var reconnectNotice: String {
@@ -129,6 +142,7 @@ enum Page: String, CaseIterable {
     }
     var dhcpName: String {
         guard connected else { return "状态未知" }
+        if status.desiredRunning && !status.running && status.dhcpEnabled { return "等待恢复" }
         guard running else { return "未运行" }
         if !status.dhcpEnabled { return "已暂停" }
         return status.dhcpReady ? "分配中" : "等待就绪"
@@ -184,22 +198,35 @@ enum Page: String, CaseIterable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(self?.foreground == true ? 2 : 20))
                 guard let self, !Task.isCancelled else { return }
-                if self.tunnel.connected {
-                    if self.foreground, let current = try? await self.tunnel.snapshot(), !Task.isCancelled {
-                        self.localTraffic = current
-                        let issue = current.dnsFailures >= 3 ? "本机 DNS 多次解析失败" :
-                            current.proxyFailures >= 3 ? "本机代理多次连接失败" : ""
-                        if issue != self.localIssue && !issue.isEmpty { self.notify?(issue) }
-                        self.localIssue = issue
-                    }
-                } else { self.localTraffic = HP_Traffic() }
+                await self.refreshLocalTraffic()
+                guard !Task.isCancelled else { return }
                 if self.foreground { self.render?() }
-                if self.connected && !self.settings.port.isEmpty && !self.busy && self.workspace.autoUpdate && !self.workspace.subscription.isEmpty &&
-                    Date().timeIntervalSince(max(self.workspace.updated ?? .distantPast, self.lastRefresh)) >= 3600 {
-                    self.run { try await self.refreshSubscription() }
-                }
+                self.refreshSubscriptionIfDue()
             }
         }
+    }
+
+    func refreshLocalTraffic() async {
+        guard tunnel.connected else {
+            latestLocal = HP_Traffic()
+            localIssue = ""
+            return
+        }
+        guard foreground else { return }
+        let issue: String
+        do {
+            let current = try await tunnel.snapshot()
+            guard !Task.isCancelled, tunnel.connected else { return }
+            latestLocal = current
+            issue = current.dnsFailures >= 3 ? "本机 DNS 多次解析失败" :
+                current.proxyFailures >= 3 ? "本机代理多次连接失败" : ""
+        } catch {
+            guard !Task.isCancelled else { return }
+            latestLocal = HP_Traffic()
+            issue = tunnel.connected ? "暂时无法读取本机代理状态。" : ""
+        }
+        if issue != localIssue && !issue.isEmpty { notify?(issue) }
+        localIssue = issue
     }
 
     func receive(_ state: HP_Status) {
@@ -251,8 +278,12 @@ enum Page: String, CaseIterable {
         try profile.validateReferences(next.settings)
         if !next.subscription.isEmpty { _ = try Subscription.address(next.subscription) }
         let old = workspace
+        let previous = old.pendingBaseline ?? Workspace.Applied(settings:old.settings,profile:old.profile)
+        let previousMatches = !status.hasConfig || status.config == previous.settings.wire
         let oldRevision = status.revision
         let canSend = connected && !next.settings.port.isEmpty
+        var committed = next
+        committed.pendingBaseline = canSend ? nil : previous
         actionInProgress = true
         defer { actionInProgress = false; render?() }
         if canSend { status = try await request(next) }
@@ -265,24 +296,30 @@ enum Page: String, CaseIterable {
                 try await tunnel.reload(gateway.local())
                 appliedLocalPath = pathKey
             }
-            try store.save(next)
+            try store.save(committed)
         } catch {
-            if canSend && old.settings.port.isEmpty { needsApply = true }
-            if canSend && !old.settings.port.isEmpty {
+            // Never "roll back" to a local draft that the service did not
+            // actually run. If its prior state is unknown, keep the warning.
+            if canSend && (!previousMatches || previous.settings.port.isEmpty) { syncFailed = true }
+            if canSend && previousMatches && !previous.settings.port.isEmpty {
                 do {
-                    status = try await request(old)
+                    var rollback = old
+                    rollback.settings = previous.settings
+                    rollback.profile = previous.profile
+                    status = try await request(rollback)
                     if syncLocal && tunnel.connected {
                         try await tunnel.reload(gateway.local())
                         appliedLocalPath = pathKey
                     }
                 } catch {
-                    needsApply = true
+                    syncFailed = true
                     throw Validation.message("后台与本机未能同步，请重新应用配置。")
                 }
             }
             throw error
         }
-        workspace = next; needsApply = !canSend
+        workspace = committed
+        syncFailed = false
         log.info("Settings saved")
         forceRefresh?()
         return canSend
@@ -295,19 +332,42 @@ enum Page: String, CaseIterable {
         next.updated = Date(); next.autoUpdate = automatic && !subscription.isEmpty
         try await save(next)
     }
-    func refreshSubscription() async throws {
-        guard !isPreview else { return }
+    /// HTTP may take tens of seconds. Only the final validated write owns
+    /// the action lock, so stopping the gateway or DHCP never waits on a URL.
+    func refreshSubscriptionIfDue(
+        fetch: @escaping @Sendable (String) async throws -> String = { try await Subscription.fetch($0) }
+    ) {
+        guard !isPreview, subscriptionTask == nil, connected, !settings.port.isEmpty,
+              !busy, !needsApply, workspace.autoUpdate, !workspace.subscription.isEmpty,
+              Date().timeIntervalSince(max(workspace.updated ?? .distantPast, lastRefresh)) >= 3600 else { return }
         lastRefresh = Date()
-        let url = workspace.subscription
-        guard connected && !settings.port.isEmpty else { throw Validation.message("等待后台服务连接后再更新。") }
-        let source = try await Subscription.fetch(url)
-        guard connected && url == workspace.subscription else { throw CancellationError() }
-        let approved = workspace.removeSubscriptionInbounds == true
-        let ready = try ProxyProfile(source).prepared(removingInbounds: approved)
-        try await updateProfile(ready.text, subscription: url, automatic: workspace.autoUpdate, removeInbounds: approved)
+        let original = workspace
+        let revision = status.revision
+        subscriptionTask = Task { [weak self] in
+            defer { self?.subscriptionTask = nil }
+            do {
+                let source = try await fetch(original.subscription)
+                guard let self, !Task.isCancelled, self.connected, !self.busy, !self.actionInProgress,
+                      self.status.revision == revision, self.workspace == original, !self.needsApply else { return }
+                let approved = original.removeSubscriptionInbounds == true
+                let ready = try ProxyProfile(source).prepared(removingInbounds: approved)
+                self.run {
+                    guard self.connected, self.status.revision == revision, self.workspace == original,
+                          !self.needsApply else { return }
+                    try await self.updateProfile(ready.text, subscription: original.subscription,
+                                                 automatic: true, removeInbounds: approved)
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.workspace == original, self.status.revision == revision else { return }
+                self.notify?("订阅更新失败，已保留原配置。")
+            }
+        }
     }
     func command(_ op: HP_Action.Operation, confirmed: Bool = false) async throws {
         if !connected { try await connect() }
+        if op == .enableDhcp && needsApply {
+            throw Validation.message("本机与后台设置不同。请在家庭网关中核对并保存后再启用 DHCP。")
+        }
         if op == .start {
             _ = try settings.validated()
             guard try await save(workspace, startingGateway: true) else { throw Validation.message("请先保存家庭网关配置。") }

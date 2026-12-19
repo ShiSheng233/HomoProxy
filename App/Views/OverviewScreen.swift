@@ -325,7 +325,7 @@ private enum RateScale {
     override func render(force: Bool) {
         guard loaded else { return }
         let state = model.status
-        let config = model.running && state.hasConfig ? state.config : model.settings.wire
+        let config = model.displayedSettings
         let port = state.ports.first { $0.name == config.port }
         let portName = port?.displayName ?? ""
         addresses[0].stringValue = config.port.visible

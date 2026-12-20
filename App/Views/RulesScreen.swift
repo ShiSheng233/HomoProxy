@@ -7,12 +7,16 @@ import AppKit
     private let table = GlideTable()
     private let search = NSSearchField()
     private let count = UI.text("", 12, .regular, .secondaryLabelColor)
+    private let notice = UI.text("分流由配置文件决定，以下规则已暂停", 12, .medium, .secondaryLabelColor)
     private let empty = EmptyState(symbol: "arrow.triangle.branch", title: "跟随 sing-box 配置",
                                    message: "新建规则可为指定设备单独分流")
     private var shown = RulesViewModel(rules: [], devices: [], policies: [:])
     private var rows: [RulesViewModel.Row] = []
     private var loaded = false
+    private var fileRouting = false
+    private var canEdit: Bool { !model.fileRouting && !model.busy }
     private lazy var create = ActionButton("新建规则",symbol:"plus") { [weak self] in self?.edit(nil) }
+    private lazy var start = ActionButton("新建规则", symbol: "plus") { [weak self] in self?.edit(nil) }
     override var searchField: NSSearchField? { search }
 
     override func loadView() {
@@ -62,18 +66,24 @@ import AppKit
             empty.topAnchor.constraint(equalTo: scroller.topAnchor),
             empty.bottomAnchor.constraint(equalTo: scroller.bottomAnchor)
         ])
-        let start = ActionButton("新建规则", symbol: "plus") { [weak self] in self?.edit(nil) }
         empty.addAction(start)
-        displayList(header: UI.row([search, UI.spacer(), count]), body: Surface(content: scroller, padding: Inset.list))
+        notice.isSelectable = false
+        notice.toolTip = "应用内的规则已保留。切回应用管理分流后可继续编辑。"
+        displayList(header: UI.row([search, UI.spacer(), notice, count]), body: Surface(content: scroller, padding: Inset.list))
         loaded = true
         render(force: true)
     }
 
     override func render(force: Bool) {
         guard loaded else { return }
-        create.isEnabled = !model.busy
+        create.isEnabled = canEdit
+        start.isEnabled = canEdit
+        let modeChanged = fileRouting != model.fileRouting
+        fileRouting = model.fileRouting
+        notice.isHidden = !fileRouting
+        create.toolTip = fileRouting ? notice.toolTip : nil
         let next = RulesViewModel(rules: model.settings.rules, devices: model.devices, policies: model.settings.devices)
-        guard force || next.rows != shown.rows else { return }
+        guard force || modeChanged || next.rows != shown.rows else { return }
         shown = next
         filter()
     }
@@ -93,12 +103,14 @@ import AppKit
         let restore = IndexSet(rows.indices.filter { selected.contains(rows[$0].index) })
         table.selectRowIndexes(restore, byExtendingSelection: false)
         table.placeSelection(animated: false)
-        if shown.rows.isEmpty {
+        if shown.rows.isEmpty && fileRouting {
+            empty.set(symbol: "doc.text", title: "分流由配置文件决定", message: "切回应用管理分流后可新建规则")
+        } else if shown.rows.isEmpty {
             empty.set(symbol: "arrow.triangle.branch", title: "跟随 sing-box 配置", message: "新建规则可为指定设备单独分流")
         } else {
             empty.set(symbol: "magnifyingglass", title: "没有匹配的规则")
         }
-        (empty.subviews.first as? NSStackView)?.arrangedSubviews.last.map { $0.isHidden = !shown.rows.isEmpty }
+        start.isHidden = fileRouting || !shown.rows.isEmpty
         empty.show(rows.isEmpty)
     }
 
@@ -115,25 +127,26 @@ import AppKit
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard !searching, rows.indices.contains(row), !model.busy else { return nil }
+        guard canEdit, !searching, rows.indices.contains(row) else { return nil }
         let item = NSPasteboardItem()
         item.setString(String(rows[row].index), forType: Self.rowType)
         return item
     }
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard !searching, info.draggingSource as? NSTableView === table else { return [] }
+        guard canEdit, !searching, info.draggingSource as? NSTableView === table else { return [] }
         if dropOperation == .on { tableView.setDropRow(row, dropOperation: .above) }
         return .move
     }
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
+        guard canEdit, !searching, info.draggingSource as? NSTableView === table else { return false }
         var moved = IndexSet()
         info.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, _, _ in
             if let text = (item.item as? NSPasteboardItem)?.string(forType: Self.rowType), let index = Int(text) { moved.insert(index) }
         }
-        guard !moved.isEmpty else { return false }
         let before = model.settings.rules
+        guard !moved.isEmpty, moved.allSatisfy(before.indices.contains), (0...before.count).contains(row) else { return false }
         let after = RulesViewModel.moving(before, from: moved, to: row)
         guard after != before else { return false }
         // Slide rows into place first; renumber once they have settled.
@@ -163,7 +176,6 @@ import AppKit
         let rule = rows[row]
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let busy = model.busy
         let edit = MenuAction.item("编辑…", symbol: "pencil") { [weak self] in self?.edit(rule.index) }
         let up = MenuAction.item("上移", symbol: "arrow.up") { [weak self] in self?.move(rule.index, by: -1) }
         let down = MenuAction.item("下移", symbol: "arrow.down") { [weak self] in self?.move(rule.index, by: 1) }
@@ -171,10 +183,10 @@ import AppKit
         let remove = MenuAction.item(table.selectedRowIndexes.count > 1 ? "删除所选规则" : "删除", symbol: "trash") { [weak self] in
             self?.removeSelected()
         }
-        up.isEnabled = !busy && !searching && rule.index > 0
-        down.isEnabled = !busy && !searching && rule.index + 1 < shown.rows.count
-        edit.isEnabled = !busy
-        remove.isEnabled = !busy
+        up.isEnabled = canEdit && !searching && rule.index > 0
+        down.isEnabled = canEdit && !searching && rule.index + 1 < shown.rows.count
+        edit.isEnabled = canEdit
+        remove.isEnabled = canEdit
         for item in [edit, up, down, NSMenuItem.separator(), copy, NSMenuItem.separator(), remove] { menu.addItem(item) }
         return menu
     }
@@ -186,6 +198,7 @@ import AppKit
     }
 
     private func move(_ index: Int, by delta: Int) {
+        guard canEdit else { return }
         var rules = model.settings.rules
         guard rules.indices.contains(index), rules.indices.contains(index + delta) else { return }
         rules.swapAt(index, index + delta)
@@ -193,7 +206,7 @@ import AppKit
     }
 
     private func removeSelected() {
-        guard !model.busy else { NSSound.beep(); return }
+        guard canEdit else { NSSound.beep(); return }
         let picked = IndexSet(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].index : nil })
         guard !picked.isEmpty else { NSSound.beep(); return }
         let before = model.settings.rules
@@ -210,6 +223,8 @@ import AppKit
 
     /// Save a new rule order and register the reverse as one undo step.
     private func apply(_ rules: [RoutingRule], name: String, select: IndexSet, reload: Bool = true) {
+        // Also cover Edit → Undo and a delayed toast action after a mode change.
+        guard canEdit else { return }
         let before = model.settings.rules
         guard rules != before else { return }
         if let undo = view.window?.undoManager {
@@ -236,7 +251,8 @@ import AppKit
     }
 
     private func edit(_ index: Int?) {
-        guard view.window?.attachedSheet == nil else { return }
+        guard canEdit, view.window?.attachedSheet == nil,
+              index.map(model.settings.rules.indices.contains) ?? true else { return }
         let original = index.map { model.settings.rules[$0] } ?? RoutingRule()
         let type = NSPopUpButton(), scope = NSPopUpButton(), node = NSPopUpButton()
         var scopes = ["","local"] + model.devices.map(\.mac)
@@ -263,7 +279,7 @@ import AppKit
                               fields: fields, width: 400) {
             if field.stringValue.trimmed.isEmpty { throw FormSheet.Invalid(message: "请输入域名或 IP 网段。", field: field) }
         } completion: { [weak self] in
-            guard let self else { return }
+            guard let self, self.canEdit else { return }
             var rules = self.model.settings.rules
             let value = RoutingRule(mac:scopes[scope.indexOfSelectedItem],kind:kinds[type.indexOfSelectedItem],
                                     value:field.stringValue.trimmed,outbound:tags[node.indexOfSelectedItem])

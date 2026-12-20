@@ -108,7 +108,7 @@ import AppKit
             self.change(row.mac,policy)
         }
         panel.onOutlet = { [weak self] tag in
-            guard let self, let row = self.list.selected else { return }
+            guard let self, !self.model.fileRouting, !self.model.busy, let row = self.list.selected else { return }
             var policy = row.policy; policy.outbound = tag
             self.change(row.mac,policy)
         }
@@ -166,7 +166,7 @@ import AppKit
         } else {
             table.enumerateAvailableRowViews { [weak self] view,i in
                 guard let self, self.list.rows.indices.contains(i) else { return }
-                (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i], animated: true)
+                (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i], fileRouting: self.model.fileRouting, animated: true)
             }
         }
         showSelection()
@@ -184,7 +184,7 @@ import AppKit
         guard list.rows.indices.contains(row) else { return nil }
         let key = NSUserInterfaceItemIdentifier("device")
         let cell = (tableView.makeView(withIdentifier:key,owner:nil) as? DeviceCell) ?? DeviceCell()
-        cell.identifier = key; cell.set(list.rows[row])
+        cell.identifier = key; cell.set(list.rows[row], fileRouting: model.fileRouting)
         return cell
     }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PlainRow() }
@@ -209,12 +209,15 @@ import AppKit
         }
         add(row.policy.managed ? "改为直连" : "接管设备", row.policy.managed ? "arrow.uturn.backward" : "arrow.triangle.branch",
             enabled: !model.busy) { [weak self] in self?.toggle(row) }
-        if row.policy.managed && !model.tags.isEmpty {
+        if row.policy.managed && model.fileRouting {
+            add("出口由配置文件决定", "doc.text", enabled: false) {}
+        } else if row.policy.managed && !model.tags.isEmpty {
             let outlets = NSMenu()
             for tag in [""] + model.tags {
                 let item = MenuAction.item(tag.isEmpty ? "跟随全局" : tag, symbol: nil) { [weak self] in
+                    guard let self, !self.model.fileRouting, !self.model.busy else { return }
                     var policy = row.policy; policy.outbound = tag
-                    self?.change(row.mac, policy)
+                    self.change(row.mac, policy)
                 }
                 item.state = row.policy.outbound == tag ? .on : .off
                 outlets.addItem(item)
@@ -222,6 +225,7 @@ import AppKit
             let parent = NSMenuItem(title: "出口", action: nil, keyEquivalent: "")
             parent.image = NSImage(systemSymbolName: "arrow.up.forward.circle", accessibilityDescription: nil)
             parent.submenu = outlets
+            parent.isEnabled = !model.busy
             menu.addItem(parent)
         }
         add("编辑…", "pencil", enabled: !model.busy) { [weak self] in self?.edit(row.record) }
@@ -245,6 +249,9 @@ import AppKit
         var next = model.workspace
         let old = next.settings.devices[mac] ?? Policy()
         next.settings.devices[mac] = policy
+        // A sheet or menu may predate a file-routing update. Its previous
+        // selection must survive all unrelated edits until app routing resumes.
+        if model.fileRouting { next.settings.devices[mac]?.outbound = old.outbound }
         do {
             if !next.settings.port.isEmpty { _ = try next.settings.validated() }
             let needsRefresh = old.managed != policy.managed || old.fixed != policy.fixed
@@ -282,9 +289,15 @@ import AppKit
             picker.lastItem?.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)
         }
         picker.selectItem(at:icons.firstIndex(of:original.icon) ?? 0)
-        let tags = [""] + model.tags
+        let fileRouting = model.fileRouting
+        let tags = fileRouting ? [""] : [""] + model.tags
         let node = NSPopUpButton()
-        node.addItems(withTitles:["跟随全局"] + model.tags)
+        for tag in tags {
+            let title = fileRouting ? "由配置文件决定" : tag.isEmpty ? "跟随全局" : tag
+            node.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        }
+        node.isEnabled = !fileRouting
+        node.toolTip = fileRouting ? "已保留原出口设置。" : nil
         node.selectItem(at:tags.firstIndex(of:original.outbound) ?? 0)
         let fields: [(String,NSView)] = [("名称",alias),("图标",picker),("MAC 地址",mac),
                                          ("固定 IPv4",fixed),("接管",managed),("默认出口",node)]
@@ -304,8 +317,10 @@ import AppKit
                 catch { throw FormSheet.Invalid(message: error.localizedDescription, field: fixed) }
             }
             key = normalized
+            let outbound = !fileRouting && tags.indices.contains(node.indexOfSelectedItem)
+                ? tags[node.indexOfSelectedItem] : original.outbound
             value = Policy(alias:alias.stringValue.trimmed,icon:icons[picker.indexOfSelectedItem],fixed:fixed.stringValue.trimmed,
-                           managed:managed.state == .on,outbound:tags[node.indexOfSelectedItem])
+                           managed:managed.state == .on,outbound:outbound)
         } completion: { [weak self] in
             self?.change(key, value)
         }

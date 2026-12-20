@@ -11,6 +11,14 @@ import AppKit
     }
 }
 
+private extension DevicesViewModel.Row {
+    func routeLabel(fileRouting: Bool) -> String {
+        guard fileRouting, policy.managed, record.seen4 || record.seen6,
+              summary == record.routeSummary(policy) else { return summary }
+        return "配置文件分流"
+    }
+}
+
 /// A device row: tinted icon tile, name over address, rate over outbound.
 @MainActor final class DeviceCell: NSTableCellView {
     private let tile = IconTile("desktopcomputer", size: 34, tint: Page.devices.accent)
@@ -49,7 +57,7 @@ import AppKit
     }
     required init?(coder: NSCoder) { nil }
 
-    func set(_ item: DevicesViewModel.Row, animated: Bool = false) {
+    func set(_ item: DevicesViewModel.Row, fileRouting: Bool, animated: Bool = false) {
         let isManaged = item.policy.managed
         let flipped = managed != nil && managed != isManaged
         managed = isManaged
@@ -58,15 +66,16 @@ import AppKit
         if flipped && animated { tile.pop(from: 0.8) }
         name.stringValue = item.name
         address.stringValue = item.address.visible
+        let route = item.routeLabel(fileRouting: fileRouting)
         if isManaged {
             rate.stringValue = item.downloadRate == nil ? "" : formatSpeed(item.downloadRate)
             rate.isHidden = rate.stringValue.isEmpty
-            outlet.set(item.summary, tint: Page.devices.accent)
+            outlet.set(route, tint: Page.devices.accent)
         } else {
             rate.isHidden = true
             outlet.set("直连", tint: .secondaryLabelColor)
         }
-        toolTip = [item.name, item.mac.uppercased(), isManaged ? item.summary : "直连"].joined(separator: "\n")
+        toolTip = [item.name, item.mac.uppercased(), isManaged ? route : "直连"].joined(separator: "\n")
         setAccessibilityLabel(toolTip)
     }
 }
@@ -92,6 +101,7 @@ import AppKit
     private lazy var edit = ActionButton("编辑") { [weak self] in self?.onEdit?() }
     private var selectedID: String?
     private var available = [String]()
+    private var fileRouting = false
     private var managedState: Bool?
 
     override init(frame: NSRect) {
@@ -155,7 +165,7 @@ import AppKit
         onManaged?(takeOver.state == .on)
     }
     @objc private func choose() {
-        guard available.indices.contains(outlet.indexOfSelectedItem) else { return }
+        guard outlet.isEnabled, !fileRouting, available.indices.contains(outlet.indexOfSelectedItem) else { return }
         onOutlet?(available[outlet.indexOfSelectedItem])
     }
 
@@ -180,16 +190,19 @@ import AppKit
         managedState = managed
         tile.set(row.policy.icon, tint: managed ? Page.devices.accent : .secondaryLabelColor, prominent: managed,
                  animated: changed)
-        let options = [""] + model.tags
-        if options != available {
+        let options = model.fileRouting ? [""] : [""] + model.tags
+        if options != available || fileRouting != model.fileRouting {
+            fileRouting = model.fileRouting
             available = options
             outlet.removeAllItems()
+            outlet.toolTip = fileRouting ? "出口由配置文件决定，已保留原设置。" : nil
             for tag in options {
-                outlet.menu?.addItem(NSMenuItem(title: tag.isEmpty ? "跟随全局" : tag, action: nil, keyEquivalent: ""))
+                let title = fileRouting ? "由配置文件决定" : tag.isEmpty ? "跟随全局" : tag
+                outlet.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
             }
         }
         outlet.selectItem(at: options.firstIndex(of: row.policy.outbound) ?? 0)
-        outlet.isEnabled = !model.busy && managed
+        outlet.isEnabled = !fileRouting && !model.busy && managed
         edit.isEnabled = !model.busy
         takeOver.state = managed ? .on : .off
         takeOver.isEnabled = !model.busy
@@ -205,7 +218,7 @@ import AppKit
             active.stringValue = "TCP \(tcp)    UDP \(udp)"
         } else {
             connections.stringValue = "—"
-            active.stringValue = !model.connected ? "状态未知" : managed ? row.summary : "流量未经过网关"
+            active.stringValue = !model.connected ? "状态未知" : managed ? row.routeLabel(fileRouting: fileRouting) : "流量未经过网关"
         }
         let d = row.record
         let v4 = !model.running ? "未确认" : !managed ? (d.granted ? "等待重连" : "直连") :

@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
@@ -20,6 +21,38 @@ import (
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/service"
 )
+
+// sing-box starts its 300 ms sniff deadline before the simulated TCP
+// handshake finishes. Race instrumentation can consume that window before
+// the HTTP Host header arrives. Only this fixture needs a longer deadline.
+func coexistenceConfig(t *testing.T, compiled string) string {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(compiled), &doc); err != nil {
+		t.Fatal(err)
+	}
+	route, _ := doc["route"].(map[string]any)
+	rules, _ := route["rules"].([]any)
+	var sniff map[string]any
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		if rule["action"] == "sniff" {
+			if sniff != nil {
+				t.Fatal("expected a single sniff action in the coexistence fixture")
+			}
+			sniff = rule
+		}
+	}
+	if sniff == nil {
+		t.Fatal("missing sniff action in the compiled profile")
+	}
+	sniff["timeout"] = "2s"
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
 // Feed two independent sing-box instances the actual output of the profile
 // compiler. The only protocol registrations in this fixture are a local TUN
@@ -77,7 +110,7 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 		if local && len(book.Neighbors) != 0 {
 			t.Fatal("local profile contains household addresses")
 		}
-		if err = f.StartTraced(config, book); err != nil {
+		if err = f.StartTraced(coexistenceConfig(t, config), book); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -98,9 +131,13 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 			t.Fatal("no recorded flow")
 		}
 		record := s.Connections[0]
-		if record.Domain != "video.example" || record.Outbound != tag || record.Trace.GetRule().GetKind() != kind ||
-			record.Trace.GetRule().GetMac() != owner {
-			t.Fatalf("unexpected route from %s: %v %v", src, record, record.Trace)
+		if record.Domain != "video.example" {
+			t.Fatalf("HTTP domain from %s: got %q, want %q (outbound %q)", src, record.Domain, "video.example", record.Outbound)
+		}
+		rule := record.Trace.GetRule()
+		if record.Outbound != tag || rule.GetKind() != kind || rule.GetMac() != owner {
+			t.Fatalf("route from %s: got outbound=%q rule=%q owner=%q, want outbound=%q rule=%q owner=%q",
+				src, record.Outbound, rule.GetKind(), rule.GetMac(), tag, kind, owner)
 		}
 		return conn
 	}

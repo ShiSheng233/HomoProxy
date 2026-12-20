@@ -112,6 +112,16 @@ type packetPipe struct {
 	buf [2 + maxPacket]byte
 }
 
+// PacketStream carries the same length-delimited frames on the authenticated
+// Network Extension socket. It owns neither the socket nor the handshake.
+type PacketStream struct{ pipe packetPipe }
+
+func NewPacketStream(conn net.Conn) *PacketStream {
+	return &PacketStream{pipe: packetPipe{Conn: conn}}
+}
+func (p *PacketStream) Send(packet []byte) error           { return p.pipe.send(packet) }
+func (p *PacketStream) Receive(deliver func([]byte)) error { return p.pipe.receive(deliver) }
+
 func validPacket(p []byte) bool {
 	if len(p) < 20 || len(p) > maxPacket {
 		return false

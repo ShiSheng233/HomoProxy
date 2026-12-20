@@ -8,6 +8,8 @@ import (
 
 func Traffic(s engine.Snapshot) *api.Traffic {
 	r := &api.Traffic{Running: s.Running, UploadBytes: s.UploadBytes, DownloadBytes: s.DownloadBytes, TcpConnections: s.TCPConnections, UdpConnections: s.UDPConnections, CurrentNode: s.CurrentNode, LastError: s.LastError, DnsFailures: s.DNSFailures, ProxyFailures: s.ProxyFailures}
+	r.TailscaleLoginUrl = s.TailscaleLoginURL
+	r.Tailscale = s.Tailscale
 	for _, d := range s.Devices {
 		r.Devices = append(r.Devices, &api.Source{Source: d.Source, UploadBytes: d.UploadBytes, DownloadBytes: d.DownloadBytes, TcpConnections: d.TCPConnections, UdpConnections: d.UDPConnections})
 	}

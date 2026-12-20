@@ -39,14 +39,14 @@ func Serve() int {
 	if err != nil {
 		return 74
 	}
-	core := engine.New(func(packet []byte) error {
+	core := engine.NewWorker(func(packet []byte) error {
 		err := packets.send(packet)
 		if err != nil && !errors.Is(err, engine.ErrInvalidPacket) {
 			// A partial stream write can never be retried as a new frame.
 			packets.Close()
 		}
 		return err
-	})
+	}, tailscaleDirectories)
 	if err := serve(control, packets, core, engine.Check); err != nil {
 		return 1
 	}

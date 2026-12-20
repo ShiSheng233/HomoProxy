@@ -15,6 +15,8 @@ enum WireChecks {
                 rules:[RoutingRule(mac:"local",kind:"domain",value:"home.invalid",outbound:"direct")])
                 .validated().wire
             value.singBox = ProxyProfile.direct
+            value.fileRouting = true
+            value.allowEndpointAccess = true
             try value.serializedData().write(to:dir.appending(path:"change.pb"))
             let command = HP_TunnelCommand.with {
                 $0.action = "reload"
@@ -28,14 +30,19 @@ enum WireChecks {
         let reply = try HP_TunnelReply(serializedBytes:Data(contentsOf:dir.appending(path:"reply.pb")))
         guard status.ready && status.config.vm == "192.168.87.2" && status.revision == 502 &&
                 status.linkEpoch == "ethernet-epoch" && status.desiredRunning &&
-                local.lanIpv6 == ["2001:db8:87::/64","fd00:abcd::53/128"] && local.book.neighbors.isEmpty &&
+                local.lanIpv6 == ["2001:db8:87::/64","fd00:abcd::53/128"] && local.ticket.count == 32 &&
                 status.devices.first?.ipv6.first == "fd00::1234" && status.dhcpReady && status.droppedPackets == 41 &&
                 status.traffic.uploadBytes == 8_000_000_001 && status.traffic.groups.first?.selected == "direct" &&
                 status.traffic.connections.first?.network == "udp" && status.traffic.proxyFailures == 4 &&
-                status.traffic.dnsFailures == 8 && reply.ok && reply.traffic == status.traffic else {
+                status.traffic.dnsFailures == 8 && reply.ok && status.fileRouting && status.localAttached else {
             throw Validation.message("Swift 与 Go 的状态字段不一致。")
         }
-        let trace = TraceViewModel(reply.traffic.connections[0])
+        guard let network = status.localTraffic.tailscale.first, network.homeDerp == "hkg",
+              network.report.hasMappingVaries, !network.report.mappingVaries,
+              network.report.regions.first?.latencyUs == 14300, network.peers.first?.derp == "nrt" else {
+            throw Validation.message("Tailscale 地区、延迟或设备路径丢失。")
+        }
+        let trace = TraceViewModel(status.traffic.connections[0])
         guard trace.rule == "例外规则 #1", trace.scope == "本机", trace.condition?.contains("home.invalid") == true,
               trace.steps.map(\.reason) == ["手动选择", "自动选择"], trace.steps.map(\.selected) == ["影音","direct"],
               trace.final == "直连" else { throw Validation.message("连接的规则来源或策略组路径丢失。") }

@@ -256,6 +256,9 @@ func (p *Process) Check(config string) error {
 }
 
 func (p *Process) StartOrReload(config string) error {
+	if err := prepareState(config); err != nil {
+		return err
+	}
 	_, err := p.request(reload, config, nil, setupTimeout)
 	return err
 }
@@ -263,6 +266,9 @@ func (p *Process) StartOrReload(config string) error {
 // StartTraced installs the configuration and its matching rule provenance in
 // one command. A rejected command leaves the current engine active.
 func (p *Process) StartTraced(config string, book *api.RouteBook) error {
+	if err := prepareState(config); err != nil {
+		return err
+	}
 	_, err := p.request(reloadTraced, config, book, setupTimeout)
 	return err
 }

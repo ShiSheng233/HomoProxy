@@ -46,7 +46,8 @@ func (b *compiler) indexSources() error {
 		for _, addr := range addresses {
 			// Link-local addresses belong to neighbor discovery. They cannot
 			// appear as proxy traffic, and neither can the Mac or VM itself.
-			if !addr.IsGlobalUnicast() || addr.Is4In6() || addr.Zone() != "" || b.hostIPs[addr] || !b.c.Ipv6 && addr.Is6() {
+			if !addr.IsGlobalUnicast() || addr.Is4In6() || addr.Zone() != "" || b.hostIPs[addr] ||
+				b.tunnel4.Contains(addr) || b.tunnel6.Contains(addr) || !b.c.Ipv6 && addr.Is6() {
 				continue
 			}
 			if addr.Is4() && (!b.subnet.Contains(addr) || addr == b.subnet.Addr() || !b.subnet.Contains(addr.Next()) ||
@@ -63,7 +64,8 @@ func (b *compiler) indexSources() error {
 			if managed {
 				if b.input.DynamicNeighbors {
 					b.neighbors[addr.String()] = key
-				} else {
+				}
+				if !b.input.DynamicNeighbors || b.input.FileRouting {
 					b.addresses[key] = append(b.addresses[key], netip.PrefixFrom(addr, addr.BitLen()).String())
 				}
 			}
@@ -106,7 +108,9 @@ func (b *compiler) exception(rule *control.Rule) (object, error) {
 	switch rule.Mac {
 	case "": // Global, on both the Mac and the home gateway.
 	case "local":
-		if !b.input.Local {
+		if b.input.Shared {
+			r["source_ip_cidr"] = []string{b.tunnel4.Addr().String() + "/32", b.tunnel6.Addr().String() + "/128"}
+		} else if !b.input.Local {
 			return nil, nil
 		}
 	default:
@@ -156,8 +160,16 @@ func (b *compiler) rewriteRule(r object, dns, nested bool) error {
 	}
 	if v, ok := r["inbound"]; ok {
 		names, err := stringsOf(v)
-		if err != nil || !slices.Contains(names, "tun-in") {
-			return errors.New("规则引用的入口不是受管理的 tun-in")
+		if err != nil {
+			return errors.New("入口名称无效")
+		}
+		for _, name := range names {
+			if name == "tun-in" {
+				continue
+			}
+			if !b.input.AllowEndpointAccess || !slices.Contains(b.endpointTags, name) {
+				return errors.New("入口不存在或尚未允许端点访问")
+			}
 		}
 	}
 	if !nested {
@@ -179,6 +191,10 @@ func (b *compiler) rewriteRule(r object, dns, nested bool) error {
 		case action == "resolve":
 			if v, ok := r["server"]; ok && b.servers[str(v)] == nil {
 				return errors.New("解析服务器不存在")
+			}
+		case action == "bypass" && b.input.FileRouting:
+			if tag := str(r["outbound"]); tag != "" && b.outs[tag] == nil {
+				return errors.New("目标出口不存在")
 			}
 		case action == "sniff", action == "hijack-dns", action == "reject", action == "route-options":
 		default:
@@ -217,6 +233,9 @@ func (b *compiler) rewriteRule(r object, dns, nested bool) error {
 			names[i] = m.String()
 		}
 		b.usesNeighbors = true
+		if b.input.FileRouting {
+			return nil
+		}
 		slices.Sort(names)
 		r["source_mac_address"] = slices.Compact(names)
 		return nil
@@ -283,17 +302,37 @@ func actionKey(k string, dns bool) bool {
 	return false
 }
 
+// DNS is an application service at these destinations only. A shared
+// worker may not yet have an IPv6 address from a running LAN interface.
+func (b *compiler) managedDNSAddresses() []string {
+	var result []string
+	if b.input.Local || b.input.Shared {
+		result = append(result, b.tunnel4.Addr().Next().String(), b.tunnel6.Addr().Next().String())
+	}
+	if b.c.Vm != "" && (!b.input.Local || b.input.Shared) {
+		result = append(result, b.c.Vm)
+		v6 := b.input.DNS6
+		if b.c.Ipv6 && v6.Is6() && v6.IsPrivate() && !v6.Is4In6() && v6.Zone() == "" {
+			result = append(result, v6.String())
+		}
+	}
+	return result
+}
+
 func (b *compiler) configureDNS(route, dns object) error {
 	list, err := objects(dns, "servers")
 	if err != nil {
 		return err
 	}
 	var bootstrap string
+	tailDNS := make(map[string]bool)
 	for i, s := range list {
 		name := str(s["tag"])
 		if _, exists := s["tag"]; !exists {
 			name = fmt.Sprint(i)
-			s["tag"] = name
+			if !b.input.FileRouting {
+				s["tag"] = name
+			}
 		}
 		if !validTag(name) || b.servers[name] != nil {
 			return errors.New("DNS 服务器名称无效或重复")
@@ -301,6 +340,20 @@ func (b *compiler) configureDNS(route, dns object) error {
 		b.servers[name] = s
 		switch str(s["type"]) {
 		case "fakeip":
+		case "hosts":
+			if !inlineHosts(s["predefined"]) {
+				return errors.New("Hosts 需要非空的域名和 IP 地址映射")
+			}
+			// sing-box otherwise automatically reads the system hosts file.
+			// Subscription-specified paths have already been rejected.
+			s["path"] = "/dev/null"
+		case "tailscale":
+			endpoint := str(s["endpoint"])
+			if str(b.outs[endpoint]["type"]) != "tailscale" || tailDNS[endpoint] {
+				return errors.New("Tailscale DNS 需要一个未被其他 DNS 使用的 Tailscale 端点")
+			}
+			tailDNS[endpoint] = true
+			b.refs["dns:"+name] = append(b.refs["dns:"+name], "out:"+endpoint)
 		case "udp", "tcp", "tls", "https", "quic", "h3":
 			target := str(s["server"])
 			if !b.validUpstream(target) {
@@ -310,7 +363,7 @@ func (b *compiler) configureDNS(route, dns object) error {
 				bootstrap = name
 			}
 		default:
-			return errors.New("请使用 sing-box 1.14 的 UDP、TCP、加密 DNS 或 FakeIP 服务器")
+			return errors.New("请使用 UDP、TCP、加密 DNS、FakeIP、内嵌 Hosts 或 Tailscale DNS")
 		}
 	}
 	if tag, ok := dns["final"]; ok {
@@ -319,12 +372,18 @@ func (b *compiler) configureDNS(route, dns object) error {
 			return errors.New("默认 DNS 服务器不存在或使用了 FakeIP")
 		}
 	}
+	if b.input.FileRouting && len(list) != 0 {
+		// The file owns resolver choice, bootstrap policy and reverse mapping.
+		// Never silently add an unencrypted fallback to an explicit DNS list.
+		return b.rewriteDNSRules(dns)
+	}
 	if bootstrap == "" {
 		// Resolve only endpoint hostnames using the user's independent DNS
 		// when the profile itself contains no directly reachable resolver.
 		upstream, err := netip.ParseAddr(b.c.Dns)
-		if err != nil || !upstream.Is4() || !b.validUpstream(b.c.Dns) {
-			return errors.New("需要独立 IPv4 DNS 以解析服务器域名")
+		standalone := b.input.Local && b.c.Vm == ""
+		if err != nil || !standalone && !upstream.Is4() || !b.validUpstream(b.c.Dns) {
+			return errors.New("需要可用的独立 DNS 地址以解析服务器域名")
 		}
 		bootstrap = "homoproxy-upstream"
 		for i := 1; b.servers[bootstrap] != nil; i++ {
@@ -348,7 +407,7 @@ func (b *compiler) configureDNS(route, dns object) error {
 		}
 	}
 	dns["servers"] = list
-	if _, ok := dns["reverse_mapping"]; !ok {
+	if _, ok := dns["reverse_mapping"]; !ok && !b.input.FileRouting {
 		dns["reverse_mapping"] = true
 	}
 	// A DNS endpoint named by a domain must not resolve its own name
@@ -364,6 +423,10 @@ func (b *compiler) configureDNS(route, dns object) error {
 	if _, ok := route["default_domain_resolver"]; !ok {
 		route["default_domain_resolver"] = bootstrap
 	}
+	return b.rewriteDNSRules(dns)
+}
+
+func (b *compiler) rewriteDNSRules(dns object) error {
 	rules, err := objects(dns, "rules")
 	if err != nil {
 		return err
@@ -388,9 +451,17 @@ func (b *compiler) resolverTag(v any) (string, error) {
 }
 
 func (b *compiler) validateDependencies(route object) error {
-	fallback, err := b.resolverTag(route["default_domain_resolver"])
-	if err != nil {
-		return err
+	var fallback string
+	var err error
+	if v, ok := route["default_domain_resolver"]; ok {
+		fallback, err = b.resolverTag(v)
+		if err != nil {
+			return err
+		}
+	} else if len(b.servers) == 1 {
+		for name := range b.servers {
+			fallback = "dns:" + name
+		}
 	}
 	connect := func(from string, o object) error {
 		if detour, ok := o["detour"]; ok {
@@ -405,10 +476,8 @@ func (b *compiler) validateDependencies(route object) error {
 				return err
 			}
 			b.refs[from] = append(b.refs[from], target)
-		} else if server := str(o["server"]); server != "" && o["detour"] == nil {
-			if _, err := netip.ParseAddr(server); err != nil {
-				b.refs[from] = append(b.refs[from], fallback)
-			}
+		} else if fallback != "" && needsResolver(o) {
+			b.refs[from] = append(b.refs[from], fallback)
 		}
 		return nil
 	}

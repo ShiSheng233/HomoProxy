@@ -72,7 +72,7 @@ func TestInactiveSelectorsAndMissingReferencesRejectUpdate(t *testing.T) {
 		"missing route final":        `{"outbounds":[{"type":"direct","tag":"a"}],"route":{"final":"missing"}}`,
 		"missing native route":       `{"outbounds":[{"type":"direct","tag":"a"}],"route":{"rules":[{"ip_is_private":true,"outbound":"missing"}]}}`,
 		"unknown rule set":           `{"outbounds":[{"type":"direct","tag":"a"}],"route":{"rules":[{"rule_set":"missing","outbound":"a"}]}}`,
-		"missing outbound":           `{}`,
+		"invalid outbounds":          `{"outbounds":"direct"}`,
 		"duplicate tags":             `{"outbounds":[{"type":"direct","tag":"a"},{"type":"direct","tag":"a"}]}`,
 		"duplicate JSON fields":      `{"outbounds":[],"outbounds":[{"type":"direct","tag":"a"}]}`,
 		"escaped duplicate JSON key": `{"outbounds":[{"type":"tor","\u0074ype":"direct","tag":"a"}]}`,

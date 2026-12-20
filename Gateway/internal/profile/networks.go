@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// The two engines run independently, but share the physical network. Both
-// must reserve the same tunnel addresses even when only one is running.
+// The two packet sources share one stack. Reserve the same tunnel
+// addresses even when only one source is attached.
 func (b *compiler) reserveInterfaces(vm netip.Addr) error {
 	b.hostIPs = make(map[netip.Addr]bool)
 	for _, address := range b.input.HostAddresses {
@@ -19,7 +19,9 @@ func (b *compiler) reserveInterfaces(vm netip.Addr) error {
 	if b.hostIPs[vm] || b.hostIPs[b.input.DNS6] {
 		return errors.New("VM 网关与本机网口的地址冲突")
 	}
-	b.hostIPs[vm] = true
+	if vm.IsValid() {
+		b.hostIPs[vm] = true
+	}
 	if host, err := netip.ParseAddr(b.c.Host); err == nil {
 		b.hostIPs[host.Unmap()] = true
 	}
@@ -27,7 +29,7 @@ func (b *compiler) reserveInterfaces(vm netip.Addr) error {
 		b.hostIPs[b.input.DNS6] = true
 	}
 	b.tunnel6 = netip.MustParsePrefix("fdfe:dcba:9876::1/126")
-	if b.input.Local && b.overlapsPhysical(b.tunnel6) {
+	if (b.input.Local || b.input.Shared) && b.overlapsPhysical(b.tunnel6) {
 		return errors.New("本机 IPv6 代理地址与家庭网络重叠")
 	}
 	for _, candidate := range []string{"172.19.0.1/30", "10.253.255.1/30", "192.168.254.1/30"} {

@@ -82,11 +82,11 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 	}
 }
 
-func validateSections(root object) error {
+func validateSections(root object, fileRouting bool) error {
 	for key, value := range root {
 		switch key {
-		case "$schema", "outbounds", "route", "dns", "log":
-		case "inbounds", "services", "endpoints", "network_namespaces", "certificate_providers", "http_clients":
+		case "$schema", "outbounds", "endpoints", "route", "dns", "log", "http_clients":
+		case "inbounds", "services", "network_namespaces", "certificate_providers":
 			if a, ok := value.([]any); !ok || len(a) > 0 {
 				return errors.New("配置包含额外入口、监听服务或系统组件，请移除后导入")
 			}
@@ -111,7 +111,11 @@ func validateSections(root object) error {
 	}
 	for k, v := range route {
 		switch k {
-		case "final", "rules", "rule_set", "default_domain_resolver":
+		case "final", "rules", "rule_set", "default_domain_resolver", "default_http_client":
+		case "find_neighbor", "default_fallback_delay", "default_network_type", "default_fallback_network_type":
+			if !fileRouting {
+				return errors.New("请使用按配置文件路由以启用这些选项")
+			}
 		case "auto_detect_interface":
 			if _, ok := v.(bool); !ok {
 				return errors.New("auto_detect_interface 应为布尔值")
@@ -120,17 +124,48 @@ func validateSections(root object) error {
 			return errors.New("订阅不能更改出口网卡、系统路由或设备发现设置")
 		}
 	}
-	return checkTree(root)
+	return checkTree(root, "")
+}
+
+// Several exporters write optional dialer fields even when unused. Strip
+// only values whose meaning is identical to omission. In particular, do not
+// accept a non-empty target, a file path or an enabled binding this way.
+func unsetOption(field, key string, value any) bool {
+	switch key {
+	case "bind_interface", "inet4_bind_address", "inet6_bind_address", "netns", "protect_path",
+		"plugin", "plugin_opts", "domain_resolver", "detour", "engine", "override_address":
+		return value == nil || value == ""
+	case "bind_address_no_port", "tcp_multi_path", "kernel_tx", "kernel_rx":
+		return value == nil || value == false
+	case "routing_mark", "override_port":
+		return value == nil || value == json.Number("0")
+	case "network_strategy":
+		return value == nil
+	case "fallback_network_type":
+		items, ok := value.([]any)
+		return value == nil || ok && len(items) == 0
+	case "tag":
+		return field == "servers" && (value == nil || value == "")
+	case "default", "url":
+		return field == "outbounds" && (value == nil || value == "")
+	case "final", "default_domain_resolver":
+		return (field == "route" || field == "dns") && (value == nil || value == "")
+	case "default_http_client":
+		return field == "route" && (value == nil || value == "")
+	case "http_client", "download_detour":
+		return field == "rule_set" && (value == nil || value == "")
+	}
+	return false
 }
 
 // Privileged and filesystem-backed features are not valid in an imported
 // profile, even when nested in a DNS, transport, TLS, or rule-set client.
 // JSON names must be canonical; sing-box decoders can match names ignoring case.
-func checkTree(v any) error {
+func checkTree(v any, field string) error {
 	switch value := v.(type) {
 	case []any:
 		for _, child := range value {
-			if err := checkTree(child); err != nil {
+			if err := checkTree(child, field); err != nil {
 				return err
 			}
 		}
@@ -141,16 +176,40 @@ func checkTree(v any) error {
 					return errors.New("请使用 sing-box 标准小写字段名")
 				}
 			}
+			if unsetOption(field, k, child) {
+				delete(value, k)
+				continue
+			}
 			if k == "headers" || k == "extra_headers" {
 				h, ok := child.(object)
 				if !ok {
 					return errors.New("HTTP 请求头必须是对象")
 				}
 				for _, header := range h {
-					if _, err := stringsOf(header); err != nil {
+					if _, ok := header.(string); ok {
+						continue
+					}
+					values, ok := header.([]any)
+					if !ok {
 						return errors.New("HTTP 请求头只能包含字符串或字符串数组")
 					}
+					for _, item := range values {
+						if _, ok := item.(string); !ok {
+							return errors.New("HTTP 请求头只能包含字符串或字符串数组")
+						}
+					}
 				}
+				continue
+			}
+			// Hosts keys are domain names, not option field names.
+			if k == "predefined" && field == "servers" && str(value["type"]) == "hosts" {
+				if !inlineHosts(child) {
+					return errors.New("请使用内嵌的域名和 IP 地址映射")
+				}
+				continue
+			}
+			if field == "endpoints" && (k == "listen_port" && child == json.Number("0") ||
+				k == "system_interface" && child == false) {
 				continue
 			}
 			if strings.HasSuffix(k, "_path") || strings.HasSuffix(k, "_file") || strings.HasSuffix(k, "_directory") {
@@ -176,11 +235,11 @@ func checkTree(v any) error {
 				"spoof", "spoof_method", "tls_spoof", "tls_spoof_method":
 				return errors.New("配置要求额外程序、设备信息或不受支持的权限")
 			case "engine":
-				if str(child) != "go" {
+				if str(child) != "go" && !(field == "tls" && str(child) == "apple") {
 					return errors.New("不支持此 HTTP 客户端")
 				}
 			}
-			if err := checkTree(child); err != nil {
+			if err := checkTree(child, k); err != nil {
 				return err
 			}
 		}

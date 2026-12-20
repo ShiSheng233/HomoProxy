@@ -107,7 +107,7 @@ import UserNotifications
     }
     @objc func toggleTunnel() {
         if local.connected { local.stop(); render(); return }
-        guard model.connected, (try? model.settings.validated()) != nil else { show(.gateway); return }
+        guard model.connected else { show(.gateway); return }
         NSApp.activate()
         model.run { try await self.model.startLocal() }
     }

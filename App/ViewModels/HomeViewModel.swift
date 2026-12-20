@@ -4,10 +4,14 @@ import Logging
 @MainActor protocol LocalProxy {
     var connected: Bool { get }
     var title: String { get }
+    func authorizeStart() async throws
     func start(_ config: HP_LocalSettings) async throws
     func reload(_ config: HP_LocalSettings) async throws
     func stop()
-    func snapshot() async throws -> HP_Traffic
+}
+
+extension LocalProxy {
+    func authorizeStart() async throws {}
 }
 
 enum Page: String, CaseIterable {
@@ -31,19 +35,33 @@ enum Page: String, CaseIterable {
     let tunnel: LocalProxy
     let isPreview: Bool
     private let log = Logger(label: "Home")
-    private(set) var workspace = Workspace()
+    private(set) var workspace = Workspace() {
+        didSet { cachedTags = nil }
+    }
+    private var cachedTags: [String]?
     private(set) var sampleTime = ProcessInfo.processInfo.systemUptime
     private(set) var status = HP_Status() {
         didSet { sampleTime = ProcessInfo.processInfo.systemUptime }
     }
     private(set) var connected = false
     private(set) var busy = false
-    private var latestLocal = HP_Traffic()
-    var localTraffic: HP_Traffic { tunnel.connected ? latestLocal : HP_Traffic() }
+    var fileRouting: Bool { workspace.fileRouting == true }
+    var localTraffic: HP_Traffic {
+        connected && status.localAttached ? status.localTraffic : HP_Traffic()
+    }
+    private var sharedTraffic: HP_Traffic { running ? status.traffic : localTraffic }
+    var tailscaleNetworks: [HP_TailscaleNetwork] { connected ? sharedTraffic.tailscale : [] }
+    var tailscaleLoginURL: URL? {
+        let raw = sharedTraffic.tailscaleLoginURL
+        guard connected, !raw.isEmpty, raw.utf8.count <= 4096, let url = URL(string:raw),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
     private var syncFailed = false
     var needsApply: Bool {
         syncFailed || workspace.pendingBaseline != nil ||
-            (connected && status.hasConfig && status.config != settings.wire)
+            (connected && status.hasConfig && (status.config != settings.wire || status.fileRouting != fileRouting))
     }
     private(set) var startupIssue = ""
     private(set) var foreground = true
@@ -59,7 +77,6 @@ enum Page: String, CaseIterable {
     private var subscriptionTask: Task<Void, Never>?
     var fetchingSubscription: Bool { subscriptionTask != nil }
     private var lastIssue = ""
-    private var localIssue = ""
     private var actionInProgress = false
     private struct LocalPath: Equatable {
         let epoch: String
@@ -123,10 +140,16 @@ enum Page: String, CaseIterable {
     var settings: GatewaySettings { workspace.settings }
     var running: Bool { connected && status.running }
     var homeRequested: Bool { connected && (status.desiredRunning || status.running) }
+    var usingService: Bool { homeRequested || (connected && (status.localAttached || tunnel.connected)) }
     var displayedSettings: HP_Settings {
         homeRequested && status.hasConfig ? status.config : settings.wire
     }
-    var tags: [String] { (try? ProxyProfile(workspace.profile).tags) ?? [] }
+    var tags: [String] {
+        if let cachedTags { return cachedTags }
+        let parsed = (try? ProxyProfile(workspace.profile, fileRouting: fileRouting).tags) ?? []
+        cachedTags = parsed
+        return parsed
+    }
     var serviceName: String {
         guard connected else { return "未连接" }
         if status.desiredRunning && !status.running { return "等待网口恢复" }
@@ -198,35 +221,10 @@ enum Page: String, CaseIterable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(self?.foreground == true ? 2 : 20))
                 guard let self, !Task.isCancelled else { return }
-                await self.refreshLocalTraffic()
-                guard !Task.isCancelled else { return }
                 if self.foreground { self.render?() }
                 self.refreshSubscriptionIfDue()
             }
         }
-    }
-
-    func refreshLocalTraffic() async {
-        guard tunnel.connected else {
-            latestLocal = HP_Traffic()
-            localIssue = ""
-            return
-        }
-        guard foreground else { return }
-        let issue: String
-        do {
-            let current = try await tunnel.snapshot()
-            guard !Task.isCancelled, tunnel.connected else { return }
-            latestLocal = current
-            issue = current.dnsFailures >= 3 ? "本机 DNS 多次解析失败" :
-                current.proxyFailures >= 3 ? "本机代理多次连接失败" : ""
-        } catch {
-            guard !Task.isCancelled else { return }
-            latestLocal = HP_Traffic()
-            issue = tunnel.connected ? "暂时无法读取本机代理状态。" : ""
-        }
-        if issue != localIssue && !issue.isEmpty { notify?(issue) }
-        localIssue = issue
     }
 
     func receive(_ state: HP_Status) {
@@ -261,32 +259,41 @@ enum Page: String, CaseIterable {
         let value = try await gateway.status()
         receive(value)
     }
-    private func request(_ next: Workspace) async throws -> HP_Status {
-        let profile = try ProxyProfile(next.profile)
+    private func request(_ next: Workspace, prepared: ProxyProfile? = nil) async throws -> HP_Status {
+        let profile = try prepared ?? ProxyProfile(next.profile, fileRouting: next.fileRouting == true)
         try profile.validateReferences(next.settings)
         var change = HP_Change()
-        change.config = try next.settings.validated().wire
-        change.singBox = profile.json
+        change.localOnly = next.settings.port.isEmpty
+        change.config = change.localOnly ? next.settings.wire : try next.settings.validated().wire
+        change.singBox = profile.effectiveJSON
+        change.allowEndpointAccess = next.allowEndpointAccess == true && profile.accessSummary != nil
+        change.fileRouting = next.fileRouting == true
         change.revision = status.revision
         return try await gateway.apply(change)
     }
 
     @discardableResult
-    func save(_ next: Workspace, startingGateway: Bool = false) async throws -> Bool {
+    func save(_ next: Workspace, startingGateway: Bool = false, startingLocal: Bool = false) async throws -> Bool {
         if !next.settings.port.isEmpty { _ = try next.settings.validated() }
-        let profile = try ProxyProfile(next.profile)
+        let profile = try ProxyProfile(next.profile, fileRouting: next.fileRouting == true)
         try profile.validateReferences(next.settings)
+        if profile.accessSummary != nil && next.allowEndpointAccess != true {
+            throw Validation.message("请先在「编辑配置」中确认端点访问范围。")
+        }
         if !next.subscription.isEmpty { _ = try Subscription.address(next.subscription) }
         let old = workspace
-        let previous = old.pendingBaseline ?? Workspace.Applied(settings:old.settings,profile:old.profile)
-        let previousMatches = !status.hasConfig || status.config == previous.settings.wire
+        let previous = old.pendingBaseline ?? Workspace.Applied(settings:old.settings,profile:old.profile,
+            fileRouting:old.fileRouting, allowEndpointAccess:old.allowEndpointAccess)
+        let previousMatches = !status.hasConfig || (status.config == previous.settings.wire &&
+            status.fileRouting == (previous.fileRouting == true))
         let oldRevision = status.revision
-        let canSend = connected && !next.settings.port.isEmpty
+        let canSend = connected && (!next.settings.port.isEmpty || startingLocal || tunnel.connected || status.localAttached)
+        let canRestore = previousMatches && (!previous.settings.port.isEmpty || status.hasConfig)
         var committed = next
         committed.pendingBaseline = canSend ? nil : previous
         actionInProgress = true
         defer { actionInProgress = false; render?() }
-        if canSend { status = try await request(next) }
+        if canSend { status = try await request(next, prepared: profile) }
         // The daemon leaves the revision unchanged only for an identical
         // Apply. Starting an already configured gateway must not depend on
         // the local extension answering a redundant reload beforehand.
@@ -300,12 +307,14 @@ enum Page: String, CaseIterable {
         } catch {
             // Never "roll back" to a local draft that the service did not
             // actually run. If its prior state is unknown, keep the warning.
-            if canSend && (!previousMatches || previous.settings.port.isEmpty) { syncFailed = true }
-            if canSend && previousMatches && !previous.settings.port.isEmpty {
+            if canSend && !canRestore { syncFailed = true }
+            if canSend && canRestore {
                 do {
                     var rollback = old
                     rollback.settings = previous.settings
                     rollback.profile = previous.profile
+                    rollback.fileRouting = previous.fileRouting
+                    rollback.allowEndpointAccess = previous.allowEndpointAccess
                     status = try await request(rollback)
                     if syncLocal && tunnel.connected {
                         try await tunnel.reload(gateway.local())
@@ -319,16 +328,19 @@ enum Page: String, CaseIterable {
             throw error
         }
         workspace = committed
+        cachedTags = profile.tags
         syncFailed = false
         log.info("Settings saved")
         forceRefresh?()
         return canSend
     }
-    func updateProfile(_ source: String, subscription: String, automatic: Bool, removeInbounds: Bool = false) async throws {
+    func updateProfile(_ source: String, subscription: String, automatic: Bool,
+                       allowEndpointAccess: Bool = false, fileRouting: Bool = false) async throws {
         var next = workspace
-        if source != next.profile { next.previousProfile = next.profile }
+        if !source.utf8.elementsEqual(next.profile.utf8) { next.previousProfile = next.profile }
         next.profile = source; next.subscription = subscription
-        next.removeSubscriptionInbounds = removeInbounds && !subscription.isEmpty ? true : nil
+        next.allowEndpointAccess = allowEndpointAccess ? true : nil
+        next.fileRouting = fileRouting ? true : nil
         next.updated = Date(); next.autoUpdate = automatic && !subscription.isEmpty
         try await save(next)
     }
@@ -337,7 +349,7 @@ enum Page: String, CaseIterable {
     func refreshSubscriptionIfDue(
         fetch: @escaping @Sendable (String) async throws -> String = { try await Subscription.fetch($0) }
     ) {
-        guard !isPreview, subscriptionTask == nil, connected, !settings.port.isEmpty,
+        guard !isPreview, subscriptionTask == nil, connected, (!settings.port.isEmpty || status.localAttached),
               !busy, !needsApply, workspace.autoUpdate, !workspace.subscription.isEmpty,
               Date().timeIntervalSince(max(workspace.updated ?? .distantPast, lastRefresh)) >= 3600 else { return }
         lastRefresh = Date()
@@ -349,13 +361,18 @@ enum Page: String, CaseIterable {
                 let source = try await fetch(original.subscription)
                 guard let self, !Task.isCancelled, self.connected, !self.busy, !self.actionInProgress,
                       self.status.revision == revision, self.workspace == original, !self.needsApply else { return }
-                let approved = original.removeSubscriptionInbounds == true
-                let ready = try ProxyProfile(source).prepared(removingInbounds: approved)
+                let changed = !source.utf8.elementsEqual(original.profile.utf8)
+                try ProfileReview.validateSubscription(source)
+                let ready = try ProxyProfile(source, fileRouting: original.fileRouting == true)
+                if changed && (ready.accessSummary != nil || original.allowEndpointAccess == true || original.fileRouting == true) {
+                    self.notify?("订阅有更新，请在「编辑配置」中核对路由和端点权限。")
+                    return
+                }
                 self.run {
                     guard self.connected, self.status.revision == revision, self.workspace == original,
                           !self.needsApply else { return }
-                    try await self.updateProfile(ready.text, subscription: original.subscription,
-                                                 automatic: true, removeInbounds: approved)
+                    try await self.updateProfile(ready.json, subscription: original.subscription, automatic: true,
+                        allowEndpointAccess: original.allowEndpointAccess == true, fileRouting: original.fileRouting == true)
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.workspace == original, self.status.revision == revision else { return }
@@ -388,10 +405,12 @@ enum Page: String, CaseIterable {
     }
     func startLocal() async throws {
         if !connected { try await connect() }
-        _ = try settings.validated()
-        try await save(workspace)
+        guard try await save(workspace, startingLocal: true) else {
+            throw Validation.message("本机代理需要连接后台服务。")
+        }
         // Receipt of a new status is allowed while activation or user
         // approval is pending. Only stamp the path we actually requested.
+        try await tunnel.authorizeStart()
         let requestedPath = pathKey
         try await tunnel.start(gateway.local())
         appliedLocalPath = requestedPath

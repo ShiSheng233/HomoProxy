@@ -18,7 +18,8 @@ struct MenuViewModel: Equatable {
         dhcpAllowed = connected && (dhcp || (running && ready && !needsApply))
         if !connected { icon = "network.slash"; summary = "家庭服务未连接" }
         else if recovering { icon = "clock"; summary = "等待网关恢复" }
-        else if !fault.isEmpty { icon = "exclamationmark.triangle"; summary = "网关异常" }
+        else if !fault.isEmpty { icon = "exclamationmark.triangle"; summary = !running && tunnel ? "本机代理异常" : "网关异常" }
+        else if !running && tunnel { icon = "network"; summary = "本机代理已连接" }
         else if !running { icon = "network"; summary = "家庭服务已停止" }
         else if !ready { icon = "clock"; summary = "网关启动中" }
         else { icon = "network"; summary = "网关运行中" }
@@ -40,6 +41,19 @@ struct DeviceShortcut {
     let icon: String
 }
 
+extension PolicyViewModel.Source {
+    // Both paths use one proxy. Its group snapshot can remain available on
+    // the Mac while the gateway is stopped or waiting for its network link.
+    static func current(_ status: HP_Status, connected: Bool, tunnel: Bool, needsApply: Bool) -> Self {
+        let local = status.localAttached || tunnel
+        guard status.running || status.desiredRunning || local else { return .saved }
+        guard connected, !needsApply else { return .live([]) }
+        if status.running && status.traffic.running { return .live(status.traffic.groups) }
+        if local && status.localTraffic.running { return .live(status.localTraffic.groups) }
+        return .live([])
+    }
+}
+
 extension HomeViewModel {
     var deviceShortcuts: [DeviceShortcut] {
         let list = devices
@@ -52,16 +66,8 @@ extension HomeViewModel {
         }
     }
 
-    /// A paused or disconnected worker must never turn old status into an
-    /// editable selector list. Only two stopped engines use the saved profile.
     var policySource: PolicyViewModel.Source {
-        guard status.running || status.desiredRunning || tunnel.connected else { return .saved }
-        guard connected, !needsApply else { return .live([]) }
-        if status.running {
-            return .live(status.traffic.running ? status.traffic.groups : [])
-        }
-        guard tunnel.connected, localTraffic.running else { return .live([]) }
-        return .live(localTraffic.groups)
+        .current(status, connected: connected, tunnel: tunnel.connected, needsApply: needsApply)
     }
 
     private var policyChoices: PolicyViewModel {

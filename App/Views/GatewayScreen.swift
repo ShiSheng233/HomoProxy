@@ -117,7 +117,7 @@ import ServiceManagement
     }
 
     private func authorize() {
-        guard !model.isPreview, !model.busy, !model.homeRequested else { return }
+        guard !model.isPreview, !model.busy, !model.usingService else { return }
         authorizationIssue = ""
         if ServiceClient.service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
@@ -126,7 +126,7 @@ import ServiceManagement
         if ServiceClient.service.status == .enabled {
             if !model.connected { model.observe(); return }
             UI.confirm("移除后台服务？", message: "设备设置与历史记录将保留。", accept: "移除", destructive: true, in: view.window) { [weak self] in
-                guard let self, self.model.connected, !self.model.homeRequested else { return }
+                guard let self, self.model.connected, !self.model.usingService else { return }
                 self.model.run { try await ServiceClient.service.unregister() }
             }
             return
@@ -199,10 +199,10 @@ import ServiceManagement
         if model.isPreview { install.isEnabled = false; install.title = "已授权"; return }
         switch ServiceClient.service.status {
         case .requiresApproval: install.title = "前往系统设置"
-        case .enabled: install.title = !model.connected ? "重新连接" : model.homeRequested ? "已授权" : "移除后台服务"
+        case .enabled: install.title = !model.connected ? "重新连接" : model.usingService ? "已授权" : "移除后台服务"
         default: install.title = "授权后台服务"
         }
-        install.isEnabled = !model.busy && !model.homeRequested
+        install.isEnabled = !model.busy && !model.usingService
     }
 }
 

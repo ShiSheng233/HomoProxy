@@ -50,7 +50,9 @@ private actor RecordingGateway: GatewayTransport {
         }
         // Match Server.Apply: an identical profile and settings return the
         // existing revision, even when physical addresses have changed.
-        if state.hasConfig && state.config == change.config && appliedProfile == change.singBox { return state }
+        if state.hasConfig && state.config == change.config && appliedProfile == change.singBox &&
+            state.fileRouting == change.fileRouting { return state }
+        state.fileRouting = change.fileRouting
         appliedProfile = change.singBox
         state.config = change.config
         state.revision += 1
@@ -98,7 +100,6 @@ private final class RecordingProxy: LocalProxy {
     var connected = false
     var title: String { connected ? "模拟已连接" : "模拟未连接" }
     var failedReloads: Set<Int> = []
-    var failSnapshot = false
     var duringStart: (@MainActor () async -> Void)?
     private(set) var starts: [HP_LocalSettings] = []
     private(set) var reloads: [HP_LocalSettings] = []
@@ -117,13 +118,7 @@ private final class RecordingProxy: LocalProxy {
         if failedReloads.contains(reloads.count) { throw Validation.message("模拟本机更新失败") }
     }
     func stop() { stops += 1; connected = false }
-    func snapshot() async throws -> HP_Traffic {
-        if failSnapshot { throw Validation.message("模拟快照失败") }
-        return HP_Traffic.with {
-            $0.running = connected
-            $0.connections = [HP_Flow.with { $0.id = 1; $0.active = true }]
-        }
-    }
+
 }
 
 private final class MemoryWorkspace: WorkspaceStore {
@@ -359,7 +354,7 @@ enum ViewModelChecks {
             try await h.model.updateProfile(profile, subscription: "http://example.invalid/", automatic: true)
         }
         try await rejects("无效配置被保存") {
-            try await h.model.updateProfile("{}", subscription: "", automatic: false)
+            try await h.model.updateProfile("{", subscription: "", automatic: false)
         }
         try expect(h.model.workspace == before && h.store.attempts == 2 && refreshed == 2, "校验失败改变了已保存配置")
         try expect(await h.gateway.calls.isEmpty, "离线编辑访问了家庭网关")
@@ -368,9 +363,13 @@ enum ViewModelChecks {
     private static func commands() async throws {
         let empty = Household(Workspace())
         try await rejects("缺少网口仍可启动后台旧配置") { try await empty.model.command(.start) }
-        try await rejects("缺少网口仍可启动本机代理") { try await empty.model.startLocal() }
-        try expect(await empty.gateway.actions.isEmpty, "无效启动触发了后台命令")
-        try expect(empty.proxy.starts.isEmpty, "无效配置交给了本机代理")
+        try await empty.model.startLocal()
+        try expect(await empty.gateway.actions.isEmpty, "单独启动本机代理触发了网关开关")
+        try expect(await empty.gateway.changes.first?.localOnly == true, "未使用本机网络自动模式")
+        try expect(empty.proxy.starts.count == 1 && !empty.model.running && !empty.model.needsApply,
+                   "未配置家庭网关时无法独立启动本机代理")
+        try expect(empty.model.usingService && empty.model.menu.summary == "本机代理已连接",
+                   "只开本机时服务状态不正确")
 
         let h = Household(configured())
         try await h.model.command(.start)
@@ -393,6 +392,39 @@ enum ViewModelChecks {
         try expect(local.proxy.starts.first?.config == "local-11" && local.proxy.starts.first?.lan == "192.168.60.2/23", "本机使用的配置错误")
         try await local.model.command(.stop)
         try expect(local.proxy.connected && local.proxy.stops == 0, "停止家庭服务时误停本机代理")
+    }
+
+    private static func routingApproval() async throws {
+        let h = Household(configured())
+        try await h.model.connect()
+        let source = """
+        {
+          // 由用户保留的入口
+          "inbounds":[{"type":"tun","tag":"old"}],
+          "endpoints":[{"type":"tailscale","tag":"mesh","advertise_exit_node":true}],
+          "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"studio","server":"192.0.2.99","server_port":1080},
+            {"type":"selector","tag":"family","outbounds":["direct","studio","mesh"]}],
+          "route":{"auto_detect_interface":true,"final":"family"}
+        }
+        """
+        try await rejects("文件路由开关同时批准了出口发布") {
+            try await h.model.updateProfile(source, subscription:"", automatic:false, fileRouting:true)
+        }
+        try expect(await h.gateway.changes.isEmpty, "未确认的发布权限已交给后台")
+        try await h.model.updateProfile(source, subscription:"", automatic:false, allowEndpointAccess:true, fileRouting:true)
+        let change = await h.gateway.changes.last
+        try expect(h.model.workspace.profile == source && h.model.fileRouting && !h.model.needsApply,
+                   "丢失原文或配置状态未同步")
+        try expect(change?.allowEndpointAccess == true && change?.fileRouting == true &&
+                   change?.singBox.contains("mesh") == true && change?.singBox.contains("auto_detect_interface") == false &&
+                   change?.singBox.contains("inbounds") == false, "原生配置和受管字段混淆")
+        try expect(h.model.settings.rules.count == 2 && h.model.settings.devices[television]?.outbound == "family" &&
+                   h.model.tags.contains("mesh"), "文件路由丢失原有策略或未刷新端点")
+        try await h.model.updateProfile(profile, subscription:"", automatic:false)
+        let restored = await h.gateway.changes.last
+        try expect(restored?.allowEndpointAccess == false && restored?.fileRouting == false &&
+                   !h.model.tags.contains("mesh") && h.model.settings == configured().settings,
+                   "恢复普通配置继承了旧权限或丢失设备策略")
     }
 
     private static func synchronizedSave() async throws {
@@ -587,7 +619,7 @@ enum ViewModelChecks {
                 await Task.yield()
             }
         }
-        for action in ["pause","stop","edit","same","invalid"] {
+        for action in ["pause","stop","edit","same","invalid","publish"] {
             let h = Household(w)
             try await h.model.command(.start)
             try await h.model.command(.enableDhcp,confirmed:true)
@@ -609,21 +641,30 @@ enum ViewModelChecks {
                 _ = try await h.model.save(newer)
             default: break
             }
-            continuation.yield(action == "invalid" ? "{}" : changed)
+            let publish = #"{"endpoints":[{"type":"tailscale","tag":"mesh","advertise_routes":["192.168.60.0/23"]}]}"#
+            continuation.yield(action == "invalid" ? "{}" : action == "publish" ? publish : changed)
             try await waitForIdle(h.model)
             try expect(h.model.workspace.profile == (action == "same" ? changed : profile),
                        "下载结果覆盖了新状态或没有正确应用")
-            try expect(notes.isEmpty == (action != "invalid"), "订阅失败没有给出准确提示")
+            try expect(notes.isEmpty == (action != "invalid" && action != "publish"), "订阅失败没有给出准确提示")
+            if action == "publish" {
+                try expect(notes.first?.contains("权限") == true && h.model.workspace.allowEndpointAccess != true,
+                           "订阅自动开启了家庭网段发布")
+            }
             if action == "pause" { try expect(!h.model.status.dhcpEnabled, "下载时无法暂停 DHCP") }
             if action == "stop" { try expect(!h.model.running, "下载后错误地重启了网关") }
         }
         let local = Household(configured())
         local.proxy.connected = true
-        await local.model.refreshLocalTraffic()
+        var snapshot = HP_Status()
+        snapshot.localAttached = true
+        snapshot.localTraffic.connections = [HP_Flow.with { $0.id = 1; $0.active = true }]
+        local.model.receive(snapshot)
         try expect(local.model.localTraffic.connections.count == 1, "本机连接未显示")
-        local.proxy.failSnapshot = true
-        await local.model.refreshLocalTraffic()
-        try expect(local.model.localTraffic.connections.isEmpty, "读取失败后仍显示旧连接")
+        snapshot.localAttached = false
+        local.model.receive(snapshot)
+        try expect(local.model.localTraffic.connections.isEmpty, "断开后仍显示旧连接")
+
     }
 
     #if DEBUG
@@ -769,6 +810,8 @@ enum ViewModelChecks {
         #endif
         count += try checkDeviceList()
         count += try checkConnectionList()
+        count += try checkProfileSource()
+        count += try checkProfileReview()
         count += try checkOverview()
         count += try checkRuleList()
         count += try checkPolicies()
@@ -778,6 +821,7 @@ enum ViewModelChecks {
         try subscriptionRules()
         try devicesAndMenu()
         try await offlineEdits()
+        try await routingApproval()
         try await coexistence()
         try await commands()
         try await localPathTransitions()

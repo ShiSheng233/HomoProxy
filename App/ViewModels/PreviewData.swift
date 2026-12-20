@@ -19,7 +19,6 @@ private final class PreviewStore: WorkspaceStore {
     func start(_ config: HP_LocalSettings) async throws { connected = true }
     func reload(_ config: HP_LocalSettings) async throws {}
     func stop() { connected = false }
-    func snapshot() async throws -> HP_Traffic { HP_Traffic() }
 }
 
 private actor PreviewGateway: GatewayTransport {
@@ -37,7 +36,7 @@ private actor PreviewGateway: GatewayTransport {
 }
 
 extension HomeViewModel {
-    static func preview(_ scene: PreviewState = .ready) -> HomeViewModel {
+    static func preview(_ scene: PreviewState = .ready, fileRouting: Bool = false) -> HomeViewModel {
         let tv = "02:34:56:78:01:23"
         let phone = "02:34:56:78:01:24"
         let printer = "02:34:56:78:01:25"
@@ -60,6 +59,14 @@ extension HomeViewModel {
         base.settings.selections["影音"] = "东京"
         base.profile = """
         {
+          // 网口由 HomoProxy 管理
+          "inbounds": [{"type":"tun","tag":"tun-in"}],
+          "route": {
+            "auto_detect_interface": true,
+            "rules": [{"domain_suffix":"video.example","outbound":"影音"}],
+            "final": "直连"
+          },
+          "endpoints": [{"type":"tailscale","tag":"家庭网络"}],
           "outbounds": [
             {"type": "direct", "tag": "直连"},
             {"type": "socks", "tag": "东京", "server": "192.0.2.1", "server_port": 1080},
@@ -70,11 +77,27 @@ extension HomeViewModel {
             {"type": "selector", "tag": "影音", "outbounds": ["东京", "大阪", "新加坡", "香港", "洛杉矶", "直连"]},
             {"type": "urltest", "tag": "自动选择", "outbounds": ["香港", "新加坡", "东京"]},
             {"type": "selector", "tag": "日常", "outbounds": ["自动选择", "香港", "直连"]}
-          ],
-          "route": {"final": "直连"}
+          ]
         }
         """
         let now = Int64(Date().timeIntervalSince1970)
+        let previewReport = HP_TailscaleReport.with { report in
+            report.checkedAt = now - 40
+            report.udp = true; report.ipv4 = true; report.ipv6 = true; report.mappingVaries = false
+            let samples: [(String,String,Int64,Int64)] = [
+                ("hkg","Hong Kong", 13300, 15200), ("nrt","Tokyo", 43000, 38700),
+                ("sin","Singapore", 47100, 0), ("syd","Sydney", 118000, 121100),
+                ("lax","Los Angeles", 166100, 163800), ("fra","Frankfurt", 193700, 0)
+            ]
+            report.regions = samples.enumerated().map { index, item in
+                HP_DerpRegion.with {
+                    $0.id = UInt32(index + 1); $0.code = item.0; $0.name = item.1
+                    $0.v4Us = item.2; $0.v6Us = item.3
+                    $0.latencyUs = item.3 > 0 ? min(item.2, item.3) : item.2
+                }
+            }
+        }
+        base.fileRouting = fileRouting ? true : nil
         base.updated = Date(timeIntervalSince1970:TimeInterval(now-600))
         var state = HP_Status()
         state.revision = 6
@@ -83,6 +106,7 @@ extension HomeViewModel {
             $0.up = true; $0.ipv4 = ["192.168.1.10/24"]
         }]
         state.config = base.settings.wire
+        state.fileRouting = fileRouting
         state.running = scene != .inactive
         state.ready = state.running
         state.vmMac = "02:34:56:78:09:12"
@@ -104,6 +128,17 @@ extension HomeViewModel {
                 }
             }
             state.traffic.running = true
+            state.traffic.tailscale = [HP_TailscaleNetwork.with {
+                $0.tag = "家庭网络"; $0.state = "Running"; $0.network = "Home"
+                $0.hostname = "Mac-mini"; $0.addresses = ["100.64.0.10", "fd7a:115c:a1e0::10"]
+                $0.homeDerp = "hkg"; $0.totalPeers = 3
+                $0.report = previewReport
+                $0.peers = [
+                    HP_TailscalePeer.with { $0.name = "MacBook Air"; $0.os = "macOS"; $0.addresses = ["100.64.0.11"]; $0.online = true; $0.active = true; $0.path = "direct" },
+                    HP_TailscalePeer.with { $0.name = "iPhone"; $0.os = "iOS"; $0.addresses = ["100.64.0.12"]; $0.online = true; $0.active = true; $0.path = "derp"; $0.derp = "nrt" },
+                    HP_TailscalePeer.with { $0.name = "NAS"; $0.os = "Linux"; $0.addresses = ["100.64.0.13"]; $0.lastSeen = now - 3000 }
+                ]
+            }]
             for i in [0,1,3,4,6] {
                 let sample = HP_Source.with {
                     $0.source = state.devices[i].ipv4; $0.tcpConnections = i == 0 ? 6 : (i == 1 ? 3 : 1)

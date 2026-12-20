@@ -154,14 +154,14 @@ extension NSApplication {
         try verifyListActions(screen, header:header, body:body)
     }
 
-    static func verifyListActions(_ screen: Screen, header: NSView, body: NSView) throws {
-        func find<T: NSView>(_ type:T.Type, in view:NSView) -> T? {
-            if let candidate = view as? T { return candidate }
-            for child in view.subviews {
-                if let found = find(type,in:child) { return found }
-            }
-            return nil
+    static func find<T: NSView>(_ type:T.Type, in view:NSView) -> T? {
+        if let candidate = view as? T { return candidate }
+        for child in view.subviews {
+            if let found = find(type,in:child) { return found }
         }
+        return nil
+    }
+    static func verifyListActions(_ screen: Screen, header: NSView, body: NSView) throws {
         guard screen.model.isPreview, NSApp.activationPolicy() == .prohibited, screen.view.window?.isVisible == false,
               let table = find(NSTableView.self,in:body), let segment = find(NSSegmentedControl.self,in:header),
               let search = find(NSSearchField.self,in:header) else {
@@ -355,15 +355,41 @@ extension NSApplication {
                         try export(content.superview ?? content, into: dir, name: "11-toast" + suffix)
                     }
                     if page == .profile {
-                        let sheet = ProfileScreen(vm) { _ in }
-                        sheet.usesWindowCanvas = true
-                        sheet.preferredContentSize = NSSize(width: 720, height: 600)
-                        let holder = NSWindow(contentViewController: sheet)
-                        holder.appearance = appearance
-                        holder.styleMask = [.borderless]
-                        holder.setContentSize(NSSize(width: 720, height: 600))
-                        settle(holder)
-                        try export(sheet.view.superview ?? sheet.view, into: dir, name: "09-profile-sheet" + suffix)
+                        guard let status = find(TailscaleStatus.self, in: content), !status.isHidden,
+                              vm.tailscaleNetworks.first?.report.regions.first?.code == "hkg" else {
+                            throw Validation.message("缺少 Tailscale 网络状态预览。")
+                        }
+                        status.expandFirstForPreview()
+                        settle(window)
+                        window.setContentSize(NSSize(width:1056, height:max(700, status.fittingSize.height + 134)))
+                        settle(window)
+                        try export(content.superview ?? content, into: dir, name: "06-tailscale" + suffix)
+                        for native in [false, true] {
+                            let draft = native ? HomeViewModel.preview(fileRouting: true) : vm
+                            let sheet = ProfileScreen(draft) { _ in }
+                            sheet.usesWindowCanvas = true
+                            sheet.preferredContentSize = NSSize(width: 720, height: 600)
+                            let holder = NSWindow(contentViewController: sheet)
+                            holder.appearance = appearance
+                            holder.styleMask = [.borderless]
+                            holder.setContentSize(sheet.preferredContentSize)
+                            settle(holder)
+                            guard let editor = find(ProfileCodeView.self, in: sheet.view), editor.string == draft.workspace.profile,
+                                  editor.locks.contains(where: { $0.path == "route" }) == !native,
+                                  editor.locks.contains(where: { $0.path == "inbounds" }),
+                                  editor.locks.contains(where: { $0.path == "route.auto_detect_interface" }) else {
+                                throw Validation.message("配置原文或受管字段错误。")
+                            }
+                            let filename = native ? "09-file-routing" : "09-profile-sheet"
+                            try export(sheet.view.superview ?? sheet.view, into: dir, name: filename + suffix)
+                            let source = editor.string as NSString
+                            let route = source.range(of: "video.example")
+                            let managed = source.range(of: "auto_detect_interface")
+                            guard !editor.permits([managed], replacements: ["invalid"]),
+                                  editor.permits([route], replacements: ["example.net"]) == native else {
+                                throw Validation.message("文件路由模式与实际编辑权限不一致。")
+                            }
+                        }
                     }
                     if page == .devices {
                         guard let devices = host.visibleScreen as? DevicesScreen,

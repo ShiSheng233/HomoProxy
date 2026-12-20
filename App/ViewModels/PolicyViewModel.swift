@@ -43,7 +43,10 @@ struct PolicyViewModel: Equatable {
 
     // Typed decoding deliberately ignores all fields except the topology.
     private struct Profile: Decodable {
-        let outbounds: [Outbound]
+        struct Route: Decodable { let final: String? }
+        let route: Route?
+        let outbounds: [Outbound]?
+        let endpoints: [Outbound]?
     }
     private struct Outbound: Decodable {
         let tag: String
@@ -51,6 +54,19 @@ struct PolicyViewModel: Equatable {
         let outbounds: [String]?
         let `default`: String?
         var isGroup: Bool { type == "selector" || type == "urltest" }
+
+        private enum Keys: String, CodingKey { case tag, type, outbounds, `default` }
+
+        init(from decoder: Decoder) throws {
+            let entry = try decoder.container(keyedBy: Keys.self)
+            let name = try entry.decodeIfPresent(String.self, forKey: .tag) ?? ""
+            // sing-box numbers anonymous entries within each source array
+            // before resolving both lists in the same namespace.
+            tag = name.isEmpty ? String(decoder.codingPath.last?.intValue ?? 0) : name
+            type = try entry.decode(String.self, forKey: .type)
+            outbounds = try entry.decodeIfPresent([String].self, forKey: .outbounds)
+            `default` = try entry.decodeIfPresent(String.self, forKey: .default)
+        }
     }
 
     // Keep in sync with Gateway/internal/profile's allowed outbound types.
@@ -93,13 +109,15 @@ struct PolicyViewModel: Equatable {
     }
 
     init(profile: String, source: Source, selections: [String: String]) {
-        guard profile.utf8.count <= 2_097_152,
-              let document = try? JSONDecoder().decode(Profile.self, from: Data(profile.utf8)),
-              document.outbounds.count <= 8192 else {
+        guard let json = try? ProfileSource(profile).json,
+              let document = try? JSONDecoder().decode(Profile.self, from: Data(json.utf8)),
+              (document.outbounds?.count ?? 0) + (document.endpoints?.count ?? 0) <= 8192 else {
             self.init(groups: [], standalone: [])
             return
         }
-        let items = document.outbounds.filter { Self.kinds.contains($0.type) && Self.visibleTag($0.tag) }
+        let outputs = (document.outbounds ?? []).filter { Self.kinds.contains($0.type) }
+        let endpoints = (document.endpoints ?? []).filter { $0.type == "wireguard" || $0.type == "tailscale" }
+        let items = (outputs + endpoints).filter { Self.visibleTag($0.tag) }
         var kinds: [String: String] = [:]
         for item in items {
             guard kinds.updateValue(item.type, forKey: item.tag) == nil else {
@@ -166,9 +184,13 @@ struct PolicyViewModel: Equatable {
             return Group(tag: group.tag, kind: group.type, current: current, path: paths[group.tag] ?? [],
                          nodes: nodes, canSelect: canSelect, canReset: canSelect && selections[group.tag] != nil)
         }
-        let loose = items.compactMap { item -> Node? in
+        var loose = items.compactMap { item -> Node? in
             guard !item.isGroup, !referenced.contains(item.tag) else { return nil }
             return Node(tag: item.tag, kind: item.type, selected: false, path: [])
+        }
+        if document.outbounds?.isEmpty != false, kinds["direct"] == nil,
+           (document.route?.final ?? "").isEmpty || document.route?.final == "direct" {
+            loose.append(Node(tag: "direct", kind: "direct", selected: false, path: []))
         }
         self.init(groups: groups, standalone: loose)
     }
@@ -176,6 +198,63 @@ struct PolicyViewModel: Equatable {
     private init(groups: [Group], standalone: [Node]) {
         self.groups = groups
         self.standalone = standalone
+    }
+
+    /// The authorization link can include a one-time secret. Neither a card
+    /// nor a confirmation panel needs anything beyond the HTTPS host.
+    static func loginHost(_ url: URL?, preview: Bool) -> String? {
+        guard !preview, let url, url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, let host = url.host, !host.isEmpty,
+              !host.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
+        else { return nil }
+        return host
+    }
+
+    static func loginStillPending(_ pending: URL, current: URL?, preview: Bool) -> Bool {
+        loginHost(current, preview: preview) != nil && pending.absoluteString == current?.absoluteString
+    }
+
+    static func tailscaleState(_ state: String) -> String {
+        switch state {
+        case "Running": "已连接"
+        case "Starting": "正在连接"
+        case "Stopped": "已停止"
+        case "NeedsLogin": "等待登录"
+        case "NeedsMachineAuth": "等待设备批准"
+        case "InUseOtherUser": "其他用户正在使用"
+        default: "状态未知"
+        }
+    }
+
+    static func latency(_ microseconds: Int64) -> String? {
+        guard microseconds > 0 else { return nil }
+        // Keep sub-millisecond observations distinct from a missing probe.
+        var number = String(format: microseconds < 1000 ? "%.3f" : "%.1f",
+                            locale: Locale(identifier: "en_US_POSIX"), Double(microseconds) / 1000)
+        while number.last == "0" { number.removeLast() }
+        if number.last == "." { number.removeLast() }
+        return number + " ms"
+    }
+
+    static func preferredDERP(_ network: HP_TailscaleNetwork) -> String? {
+        let code = network.homeDerp.uppercased()
+        guard !code.isEmpty else { return nil }
+        guard network.state == "Running", network.hasReport, network.report.checkedAt > 0,
+              let match = network.report.regions.first(where: { $0.code.uppercased() == code }),
+              let delay = latency(match.latencyUs) else { return code }
+        return code + "  " + delay
+    }
+
+    // A preferred DERP location does not describe an active peer path.
+    static func peerPath(_ peer: HP_TailscalePeer, connected: Bool) -> String? {
+        guard connected, peer.online else { return nil }
+        guard peer.active else { return "路径待确认" }
+        switch peer.path {
+        case "direct": return "直连"
+        case "peer-relay": return "Peer Relay"
+        case "derp": return peer.derp.isEmpty ? "经 DERP" : "经 DERP  " + peer.derp.uppercased()
+        default: return "路径待确认"
+        }
     }
 
     /// Search is a projection of the same decisions. Filtering the selected

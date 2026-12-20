@@ -6,6 +6,7 @@ import QuartzCore
 @MainActor final class PolicyScreen: Screen, NSSearchFieldDelegate {
     private let search = NSSearchField()
     private let body = UI.column([],spacing:16)
+    private let tailscale = TailscaleStatus()
     private var folded = Set<String>()
     private var searchFolded = Set<String>()
     private var pages = [String:Int]()
@@ -28,6 +29,7 @@ import QuartzCore
     private var loaded = false
     private weak var profileEditor: ProfileScreen?
     private lazy var editor = ActionButton("编辑配置", symbol:"slider.horizontal.3") { [weak self] in self?.edit() }
+    private lazy var login = ActionButton("登录 Tailscale", symbol: "arrow.up.right.square") { [weak self] in self?.authorize() }
     private lazy var collapse = ActionButton("",symbol:"rectangle.compress.vertical") { [weak self] in self?.foldAll() }
     private lazy var restore = ActionButton("",symbol:"arrow.counterclockwise") { [weak self] in self?.showDefaults() }
     private var restorable: [String] = []
@@ -51,7 +53,8 @@ import QuartzCore
         collapse.setAccessibilityLabel("展开或折叠全部策略组")
         restore.toolTip = "恢复策略组默认值"
         restore.setAccessibilityLabel("恢复策略组默认值")
-        display([UI.row([search,UI.spacer(),restore,collapse]),body])
+        login.isHidden = true
+        display([UI.row([search,UI.spacer(),login,restore,collapse]),tailscale,body])
         loaded = true
         render(force:true)
     }
@@ -72,6 +75,9 @@ import QuartzCore
         // A presented sheet is not MainWindow's current page. It needs busy
         // and configuration changes even when the policy cards did not change.
         profileEditor?.render(force: force)
+        tailscale.update(model.tailscaleNetworks)
+        login.isHidden = PolicyViewModel.loginHost(model.tailscaleLoginURL, preview: model.isPreview) == nil
+        login.isEnabled = !model.busy && !login.isHidden
         let source = model.policySource
         restore.isEnabled = !model.busy
         guard force || original != model.workspace.profile || active != source || picks != model.settings.selections else { return }
@@ -161,6 +167,22 @@ import QuartzCore
         view.layoutSubtreeIfNeeded()
     }
     #endif
+
+    private func authorize() {
+        guard !model.busy, let window = view.window, window.attachedSheet == nil,
+              let pending = model.tailscaleLoginURL,
+              let host = PolicyViewModel.loginHost(pending, preview: model.isPreview) else { return }
+        UI.confirm("登录 Tailscale？", message: "将在浏览器中打开 \(host)。请确认你信任此网站。",
+                   accept: "打开浏览器", in: window) { [weak self] in
+            guard let self, !self.model.isPreview else { return }
+            guard PolicyViewModel.loginStillPending(pending, current: self.model.tailscaleLoginURL,
+                                                    preview: self.model.isPreview) else {
+                UI.message("登录请求已更新或失效。")
+                return
+            }
+            if !NSWorkspace.shared.open(pending) { UI.message("无法打开登录页面。", warning: true) }
+        }
+    }
 
     private func edit() {
         guard view.window?.attachedSheet == nil else { return }
@@ -341,7 +363,8 @@ private final class DisclosureObservation {
         self.chosen = node.selected; self.selectable = selectable; self.change = change
         super.init(frame: .zero)
         let names: [String:String] = ["direct":"直连","block":"拦截","urltest":"自动选择","selector":"手动选择",
-                                     "shadowsocks":"Shadowsocks","vmess":"VMess","trojan":"Trojan","hysteria2":"Hysteria 2"]
+                                     "shadowsocks":"Shadowsocks","vmess":"VMess","trojan":"Trojan","hysteria2":"Hysteria 2",
+                                     "wireguard":"WireGuard","tailscale":"Tailscale"]
         let detail = node.path.isEmpty ? (names[node.kind] == node.tag ? node.kind.uppercased() : names[node.kind] ?? node.kind.uppercased()) : node.path.joined(separator:" → ")
         onPress = selectable ? onSelect : nil
         cornerRadius = Radius.tile

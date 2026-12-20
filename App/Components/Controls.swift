@@ -169,25 +169,6 @@ import AppKit
     static func done(_ message: String) {
         if !ToastCenter.shared.show(message, kind: .done) { self.message(message) }
     }
-    static func edit(_ title: String, content: NSView, width: CGFloat = 430, action: String = "保存",
-                     validate: () throws -> Void) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = title
-        content.translatesAutoresizingMaskIntoConstraints = false
-        let wrap = NSView()
-        wrap.addPinned(content, inset: 4)
-        wrap.widthAnchor.constraint(equalToConstant: width).isActive = true
-        wrap.layoutSubtreeIfNeeded()
-        wrap.frame = NSRect(origin: .zero, size: wrap.fittingSize)
-        alert.accessoryView = wrap
-        alert.addButton(withTitle: action)
-        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        while alert.runModal() == .alertFirstButtonReturn {
-            do { try validate(); return true }
-            catch { message(error.localizedDescription, warning: true) }
-        }
-        return false
-    }
 }
 
 @MainActor final class ActionButton: NSButton {

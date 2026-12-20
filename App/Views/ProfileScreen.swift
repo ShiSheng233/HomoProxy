@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
     private var applying = false
     private var downloadTask: Task<Void, Never>?
     private var requestID: UUID?
-    private lazy var saveButton = ActionButton("应用配置",primary:true) { [weak self] in self?.apply() }
+    private lazy var saveButton = ActionButton("应用配置",role:.primary) { [weak self] in self?.apply() }
     private lazy var refreshButton = ActionButton("获取订阅",symbol:"arrow.clockwise") { [weak self] in self?.download() }
     private lazy var undoButton = ActionButton("恢复上次配置") { [weak self] in self?.restore() }
     private lazy var load = ActionButton("导入文件",symbol:"square.and.arrow.down") { [weak self] in self?.importFile() }
@@ -23,6 +23,7 @@ import UniformTypeIdentifiers
     override func loadView() {
         super.loadView()
         url.placeholderString = "HTTPS 订阅地址"
+        url.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         url.delegate = self
         automatic.target = self
         automatic.action = #selector(automaticChanged)
@@ -50,11 +51,33 @@ import UniformTypeIdentifiers
         editor.delegate = self
         editor.setAccessibilityLabel("sing-box 配置")
         file.documentView = editor
-        display([UI.card([UI.row([UI.text("订阅",13,.medium), url, refreshButton, UI.spacer(), automatic])]),
-                 UI.row([UI.title("sing-box"),notice,UI.spacer(),load]), UI.card([file.fixedHeight(304)],padding:10),
-                 UI.row([undoButton,UI.spacer(),reset,close,saveButton])])
+        let heading = UI.row([IconTile("slider.horizontal.3", size: 30, tint: Page.profile.accent),
+                              UI.text("编辑配置", 17, .semibold), UI.spacer(), notice], spacing: 10)
+        notice.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        let subscription = UI.card([
+            UI.heading("antenna.radiowaves.left.and.right", "订阅", tint: Page.profile.accent, trailing: [automatic]),
+            UI.row([url, refreshButton, UI.spacer()], spacing: 8)
+        ], padding: 14)
+        let source = UI.card([
+            UI.heading("curlybraces", "sing-box", tint: Page.profile.accent, trailing: [load]),
+            code(file.fixedHeight(292))
+        ], padding: 14)
+        display([heading, subscription, source, UI.row([undoButton,UI.spacer(),reset,close,saveButton])])
         loadCurrent()
     }
+    /// A recessed well for the JSON, the way code sits in Xcode's inspectors.
+    private func code(_ scroll: NSView) -> NSView {
+        let well = NSView()
+        well.wantsLayer = true
+        well.layer?.cornerRadius = Radius.control
+        well.layer?.cornerCurve = .continuous
+        well.layer?.backgroundColor = NSColor.labelColor.wash(0.04, dark: 0.08).cgColor
+        well.layer?.borderWidth = 0.5
+        well.layer?.borderColor = NSColor.labelColor.wash(0.08, dark: 0.12).cgColor
+        well.addPinned(scroll, inset: 2)
+        return well
+    }
+
     override func viewWillDisappear() {
         cancelDownload()
         super.viewWillDisappear()
@@ -65,6 +88,7 @@ import UniformTypeIdentifiers
         if presentingViewController != nil { dismiss(nil) } else { loadCurrent() }
     }
     private func showNotice(_ text: String, error: Bool = false) {
+        if notice.stringValue != text { notice.crossfadeNextChange() }
         notice.stringValue = text
         notice.toolTip = text
         notice.textColor = error ? .systemRed : .secondaryLabelColor
@@ -222,99 +246,8 @@ import UniformTypeIdentifiers
     }
 }
 
-@MainActor final class RulesScreen: Screen {
-    private var key = ""
-    private var editing = false
-    private lazy var manage: ActionButton = ActionButton("编辑",symbol:"pencil") { [weak self] in
-        guard let self else { return }
-        self.editing.toggle()
-        self.manage.title = self.editing ? "完成" : "编辑"
-        self.render(force:true)
-        self.scroll.contentView.revealContent(x:self.editing ? 5 : -5)
-    }
-    private lazy var create = ActionButton("新建规则",symbol:"plus") { [weak self] in self?.edit(nil) }
-
-    override func render(force: Bool) {
-        if titleActions.isEmpty { titleActions = [manage,create] }
-        let next = "\(model.status.revision)"
-        if !force && next == key { return }
-        key = next
-        let rules = model.settings.rules
-        var sections = [NSView]()
-        if rules.isEmpty {
-            sections.append(UI.card([UI.text("跟随 sing-box 配置",13,.regular,.secondaryLabelColor)]))
-        } else {
-            var entries = [NSView]()
-            for (i,r) in rules.enumerated() {
-                let target = targetName(r.mac)
-                if !entries.isEmpty { entries.append(UI.separator()) }
-                let ordinal = UI.text("\(i + 1)",12,.medium,.secondaryLabelColor,mono:true).fixedWidth(22)
-                let description = UI.column([UI.text(r.value,14,.medium),UI.text(target,12,.regular,.secondaryLabelColor)],spacing:3,fill:false)
-                var line:[NSView] = [ordinal,description,UI.spacer(),UI.text(r.outbound,13,.medium,Page.rules.accent)]
-                if editing {
-                    let edit = ActionButton("",symbol:"pencil") { [weak self] in self?.edit(i) }
-                    let remove = ActionButton("",symbol:"trash") { [weak self] in
-                        guard let self, UI.answer("删除规则？",message:r.value,accept:"删除",destructive:true) else { return }
-                        var next = self.model.workspace; next.settings.rules.remove(at:i); self.save(next)
-                    }
-                    let up = ActionButton("",symbol:"arrow.up") { [weak self] in self?.move(i,by:-1) }
-                    let down = ActionButton("",symbol:"arrow.down") { [weak self] in self?.move(i,by:1) }
-                    up.toolTip = "上移";down.toolTip = "下移";edit.toolTip = "编辑";remove.toolTip = "删除"
-                    up.isEnabled = i>0;down.isEnabled = i+1<rules.count
-                    line += [up,down,edit,remove]
-                }
-                entries.append(UI.row(line,spacing:8))
-            }
-            sections.append(UI.card(entries))
-        }
-        display(sections)
-    }
-    private func targetName(_ mac: String) -> String {
-        if mac.isEmpty { return "全局" }
-        if mac == "local" { return "本机" }
-        return model.devices.first(where:{ $0.mac == mac })?.title(model.settings.devices[mac] ?? Policy()) ?? mac
-    }
-    private func move(_ i: Int, by delta: Int) {
-        var w = model.workspace
-        guard w.settings.rules.indices.contains(i+delta) else { return }
-        w.settings.rules.swapAt(i,i+delta)
-        save(w)
-    }
-    private func edit(_ index: Int?) {
-        let original = index.map { model.settings.rules[$0] } ?? RoutingRule()
-        let type = NSPopUpButton(), scope = NSPopUpButton(), node = NSPopUpButton()
-        var scopes = ["","local"] + model.devices.map(\.mac)
-        if !scopes.contains(original.mac) { scopes.append(original.mac) }
-        for item in scopes {
-            let choice = NSMenuItem(title:targetName(item),action:nil,keyEquivalent:"")
-            choice.toolTip = item; scope.menu?.addItem(choice)
-        }
-        scope.selectItem(at:scopes.firstIndex(of:original.mac) ?? 0)
-        let kinds: [String] = ["domain","domain_suffix","ip_cidr"]
-        type.addItems(withTitles:["完整域名","域名后缀","IP 网段"])
-        type.selectItem(at:kinds.firstIndex(of:original.kind) ?? 1)
-        let field = UI.field(original.value,placeholder:"example.com")
-        let tags = model.tags
-        guard !tags.isEmpty else { UI.message("请先导入代理配置。"); return }
-        node.addItems(withTitles:tags); node.selectItem(at:tags.firstIndex(of:original.outbound) ?? 0)
-        let form = UI.form([("适用设备",scope),("匹配方式",type),("目标",field),("出口",node)])
-        let accepted = UI.edit("分流规则",content:form,width:374) {
-            if field.stringValue.trimmed.isEmpty { throw Validation.message("请输入域名或 IP 网段。") }
-        }
-        if accepted {
-            var w = model.workspace
-            let v = RoutingRule(mac:scopes[scope.indexOfSelectedItem],kind:kinds[type.indexOfSelectedItem],value:field.stringValue.trimmed,outbound:tags[node.indexOfSelectedItem])
-            if let index { w.settings.rules[index] = v } else { w.settings.rules.append(v) }
-            save(w)
-        }
-    }
-}
-
 #if DEBUG
 #Preview("代理配置", traits: .fixedLayout(width: 810, height: 670)) {
     ProfileScreen(.preview(.ready)) { _ in }
-}
-#Preview("分流规则", traits: .fixedLayout(width: 810, height: 670)) {
-    RulesScreen(.preview(.ready)) { _ in }
 }
 #endif

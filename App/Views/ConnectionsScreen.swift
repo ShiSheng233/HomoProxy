@@ -13,7 +13,22 @@ import AppKit
     private var rows: [ConnectionsViewModel.Row] { list.rows }
     private lazy var details = ActionButton("连接路径",symbol:"point.topleft.down.to.point.bottomright.curvepath") { [weak self] in self?.inspect() }
     private let count = UI.text("",12,.regular,.secondaryLabelColor)
+    private let chips = UI.row([], spacing: 6)
+    private var chipViews: [FilterChip] = []
+    private lazy var pause = ActionButton("暂停", symbol: "pause.fill") { [weak self] in self?.togglePause() }
     override var searchField: NSSearchField? { search }
+
+    /// A filter handed over by another page, applied on the next render.
+    enum Pending {
+        case outbound(String), query(String)
+        case device(ConnectionsViewModel.DeviceFilter), rule(ConnectionsViewModel.RuleFilter)
+    }
+    private let tokens = UI.row([], spacing: 6)
+    private let inspector = ConnectionInspector()
+    private var inspectorSurface: Surface!
+    private static var showsInspector = false
+    private lazy var inspectorButton = ActionButton("", symbol: "sidebar.right") { [weak self] in self?.toggleInspector() }
+    static var pending: Pending?
 
     override func loadView() {
         super.loadView()
@@ -66,18 +81,160 @@ import AppKit
             empty.bottomAnchor.constraint(equalTo: box.bottomAnchor)
         ])
         details.toolTip = "查看连接路径（空格）"
-        titleActions = [details]
-        displayList(header:UI.row([scope,search,UI.spacer(),count]), body:Surface(content:box,padding:Inset.list))
+        pause.toolTip = "暂停刷新，保留当前连接以便查看"
+        chips.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        let chipLine = UI.row([tokens, chips, UI.spacer()], spacing: 6).fixedHeight(24)
+        tokens.setClippingResistancePriority(.defaultHigh, for: .horizontal)
+        let header = UI.column([UI.row([scope,search,UI.spacer(),count]), chipLine], spacing: 10)
+        table.allowsMultipleSelection = true
+        inspectorButton.toolTip = "检查器"
+        inspectorButton.setAccessibilityLabel("显示或隐藏检查器")
+        titleActions = [pause, details, inspectorButton]
+        inspector.onTrace = { [weak self] flow in
+            guard let self, self.view.window?.attachedSheet == nil else { return }
+            self.presentAsSheet(TracePanel(flow))
+        }
+        inspectorSurface = Surface(content: inspector, padding: 14)
+        inspectorSurface.fixedWidth(268)
+        inspectorSurface.isHidden = !Self.showsInspector
+        let body = UI.row([Surface(content:box,padding:Inset.list), inspectorSurface], spacing: 16)
+        body.alignment = .top
+        for view in body.arrangedSubviews {
+            view.topAnchor.constraint(equalTo: body.topAnchor).isActive = true
+            view.bottomAnchor.constraint(equalTo: body.bottomAnchor).isActive = true
+        }
+        displayList(header:header, body:body)
         filter()
         if model.isPreview && !rows.isEmpty {
             table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false)
             table.placeSelection(animated: false)
         }
     }
-    override func render(force: Bool) { filter() }
+    override func render(force: Bool) {
+        if let pending = Self.pending, isViewLoaded {
+            Self.pending = nil
+            switch pending {
+            case .outbound(let name):
+                scope.selectedSegment = 0
+                search.stringValue = ""
+                list.outboundFilter = name
+            case .query(let text):
+                scope.selectedSegment = 0
+                list.outboundFilter = nil
+                search.stringValue = text
+            case .device(let filter):
+                scope.selectedSegment = 0
+                search.stringValue = ""
+                list.outboundFilter = nil
+                list.ruleFilter = nil
+                list.deviceFilter = filter
+            case .rule(let filter):
+                scope.selectedSegment = 0
+                search.stringValue = ""
+                list.outboundFilter = nil
+                list.deviceFilter = nil
+                list.ruleFilter = filter
+            }
+            table.deselectAll(nil)
+        }
+        filter()
+    }
+
+    private func togglePause() {
+        list.paused.toggle()
+        pause.crossfadeNextChange()
+        pause.title = list.paused ? "继续" : "暂停"
+        pause.image = NSImage(systemSymbolName: list.paused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
+        pause.toolTip = list.paused ? "恢复实时刷新" : "暂停刷新，保留当前连接以便查看"
+        filter()
+    }
+
+    private func toggleInspector() {
+        Self.showsInspector.toggle()
+        inspectorSurface.isHidden = !Self.showsInspector
+        if Self.showsInspector {
+            updateInspector()
+            view.layoutSubtreeIfNeeded()
+            inspectorSurface.revealContent(x: 10)
+        }
+    }
+
+    #if DEBUG
+    func showInspectorForPreview(selecting rows: IndexSet) {
+        if !Self.showsInspector { toggleInspector() }
+        table.selectRowIndexes(rows, byExtendingSelection: false)
+        updateInspector()
+    }
+    func hideInspectorForPreview() { if Self.showsInspector { toggleInspector() } }
+    #endif
+
+    private func updateInspector() {
+        guard Self.showsInspector else { return }
+        let selection = table.selectedRowIndexes.filteredIndexSet { rows.indices.contains($0) }
+        if selection.count == 1, let index = selection.first {
+            inspector.show(.single(rows[index]))
+        } else if selection.count > 1 {
+            inspector.show(.summary(title: "已选 \(selection.count) 条", list.summary(selection: selection)))
+        } else {
+            inspector.show(.summary(title: list.activeFilters.isEmpty ? "全部连接" : "筛选结果", list.summary()))
+        }
+    }
+
+    /// Device and rule filters arrive from other pages and show as tokens
+    /// that remove themselves when clicked.
+    private func updateTokens() {
+        for old in tokens.arrangedSubviews { old.removeFromSuperview() }
+        for filter in list.activeFilters {
+            let tint: NSColor
+            switch filter {
+            case .device: tint = Page.devices.accent
+            case .rule: tint = Page.rules.accent
+            case .outbound, .query: continue
+            }
+            tokens.addArrangedSubview(FilterToken(filter.title, tint: tint) { [weak self] in
+                guard let self else { return }
+                self.list.clear(filter)
+                self.table.deselectAll(nil)
+                self.filter()
+            })
+        }
+        tokens.isHidden = tokens.arrangedSubviews.isEmpty
+    }
+
+    private func choose(_ outbound: String?) {
+        guard list.outboundFilter != outbound else { return }
+        table.deselectAll(nil)
+        list.outboundFilter = outbound
+        filter()
+        table.enclosingScrollView?.contentView.revealContent(y: 3)
+    }
+
+    /// Chips keep their identity while names stay the same, so hover and
+    /// selection survive live count changes.
+    private func updateChips() {
+        let all = list.outboundChips
+        let total = all.reduce(0) { $0 + $1.count }
+        let names: [String?] = [nil] + all.map(\.name)
+        if chipViews.map(\.value) != names {
+            for old in chipViews { old.removeFromSuperview() }
+            chipViews = [FilterChip("全部", value: nil, count: total, tint: Page.connections.accent) { [weak self] in self?.choose($0) }]
+            chipViews += all.map { chip in
+                FilterChip(chip.name, value: chip.name, count: chip.count, tint: Page.connections.accent) { [weak self] in self?.choose($0) }
+            }
+            for (index, view) in chipViews.enumerated() {
+                chips.addArrangedSubview(view)
+                // Chips that do not fit drop off from the end.
+                chips.setVisibilityPriority(.init(rawValue: Float(max(1, 999 - index))), for: view)
+            }
+            if let first = chipViews.first { chips.setVisibilityPriority(.mustHold, for: first) }
+        }
+        for (view, number) in zip(chipViews, [total] + all.map(\.count)) { view.setCount(number) }
+        for view in chipViews { view.setSelected(view.value == list.outboundFilter, animated: true) }
+    }
     func controlTextDidChange(_ obj: Notification) { filter() }
     func tableViewSelectionDidChange(_ notification: Notification) {
         details.isEnabled = rows.indices.contains(table.selectedRow)
+        updateInspector()
     }
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         if let first = tableView.sortDescriptors.first, let key = ConnectionsViewModel.SortKey(rawValue: first.key ?? "") {
@@ -100,19 +257,22 @@ import AppKit
         table.enclosingScrollView?.contentView.revealContent(x:scope.selectedSegment == 1 ? 7 : -7)
     }
     private func filter() {
-        let selection = rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].id : nil
+        let selection = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
         list.scope = scope.selectedSegment == 1 ? .local : .gateway
         list.query = search.stringValue.trimmed
         list.update(gateway: model.status.traffic, local: model.localTraffic, running: model.running)
-        count.stringValue = list.countText
+        count.stringValue = list.paused ? "已暂停  " + list.countText : list.countText
+        updateChips()
+        updateTokens()
         table.reloadData()
-        if let selection, let index = rows.firstIndex(where: { $0.id == selection }) {
-            table.selectRowIndexes(IndexSet(integer:index), byExtendingSelection:false)
-        } else { table.deselectAll(nil) }
+        let restored = IndexSet(rows.indices.filter { selection.contains(rows[$0].id) })
+        if restored.isEmpty { table.deselectAll(nil) }
+        else { table.selectRowIndexes(restored, byExtendingSelection:false) }
         table.placeSelection(animated: false)
         details.isEnabled = rows.indices.contains(table.selectedRow)
         let stopped = scope.selectedSegment == 0 && !model.running
-        if !search.stringValue.trimmed.isEmpty {
+        updateInspector()
+        if !search.stringValue.trimmed.isEmpty || !list.activeFilters.isEmpty {
             empty.set(symbol: "magnifyingglass", title: "没有匹配的连接")
         } else if stopped {
             empty.set(symbol: "pause.circle", title: "家庭服务未运行")

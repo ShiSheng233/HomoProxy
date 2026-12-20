@@ -74,8 +74,19 @@ import AppKit
         render(force: true)
     }
 
+    /// Live hits per rule (one-based, as in the trace), shown in place.
+    private var hits: [Int: Int] = [:]
+
     override func render(force: Bool) {
         guard loaded else { return }
+        let nextHits = model.running && !model.fileRouting ? model.insights.ruleHits : [:]
+        if nextHits != hits {
+            hits = nextHits
+            table.enumerateAvailableRowViews { [weak self] view, row in
+                guard let self, self.rows.indices.contains(row), let cell = view.view(atColumn: 0) as? RuleCell else { return }
+                cell.setHits(self.hits[self.rows[row].index + 1] ?? 0)
+            }
+        }
         create.isEnabled = canEdit
         start.isEnabled = canEdit
         let modeChanged = fileRouting != model.fileRouting
@@ -123,6 +134,9 @@ import AppKit
         let cell = (tableView.makeView(withIdentifier: .init("rule"), owner: nil) as? RuleCell) ?? RuleCell()
         cell.identifier = .init("rule")
         cell.set(rows[row])
+        cell.setHits(hits[rows[row].index + 1] ?? 0)
+        let rule = rows[row]
+        cell.onHits = { [weak self] in self?.showConnections(rule) }
         return cell
     }
 
@@ -171,6 +185,11 @@ import AppKit
 
     // MARK: Actions
 
+    private func showConnections(_ rule: RulesViewModel.Row) {
+        ConnectionsScreen.pending = .rule(.init(number: rule.index + 1, title: "规则 #\(rule.index + 1)"))
+        navigate(.connections)
+    }
+
     private func menu(for row: Int) -> NSMenu? {
         guard rows.indices.contains(row) else { return nil }
         let rule = rows[row]
@@ -180,6 +199,10 @@ import AppKit
         let up = MenuAction.item("上移", symbol: "arrow.up") { [weak self] in self?.move(rule.index, by: -1) }
         let down = MenuAction.item("下移", symbol: "arrow.down") { [weak self] in self?.move(rule.index, by: 1) }
         let copy = MenuAction.item("拷贝目标", symbol: "doc.on.doc") { UI.copy(rule.value, label: "目标") }
+        let matches = MenuAction.item("查看匹配连接", symbol: "point.3.connected.trianglepath.dotted") { [weak self] in
+            self?.showConnections(rule)
+        }
+        matches.isEnabled = (hits[rule.index + 1] ?? 0) > 0
         let remove = MenuAction.item(table.selectedRowIndexes.count > 1 ? "删除所选规则" : "删除", symbol: "trash") { [weak self] in
             self?.removeSelected()
         }
@@ -187,7 +210,7 @@ import AppKit
         down.isEnabled = canEdit && !searching && rule.index + 1 < shown.rows.count
         edit.isEnabled = canEdit
         remove.isEnabled = canEdit
-        for item in [edit, up, down, NSMenuItem.separator(), copy, NSMenuItem.separator(), remove] { menu.addItem(item) }
+        for item in [edit, up, down, NSMenuItem.separator(), matches, copy, NSMenuItem.separator(), remove] { menu.addItem(item) }
         return menu
     }
 
@@ -305,16 +328,22 @@ import AppKit
     private let scope = UI.text("", 11, .regular, .secondaryLabelColor)
     private let arrow = UI.symbol("arrow.right", size: 10, tint: .tertiaryLabelColor)
     private let outbound = Pill("", tint: Page.rules.accent, size: 11.5)
+    private let hits = UI.text("", 11, .medium, .secondaryLabelColor, mono: true)
+    private var summary = ""
+    var onHits: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for label in [ordinal, value, kind, scope] { label.isSelectable = false }
+        for label in [ordinal, value, kind, scope, hits] { label.isSelectable = false }
+        hits.alignment = .right
+        hits.setContentCompressionResistancePriority(.required, for: .horizontal)
+        hits.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(openHits)))
         ordinal.alignment = .right
         let detail = UI.row([kind, scopeIcon.fixedWidth(12), scope], spacing: 5)
         detail.setCustomSpacing(10, after: kind)
         let info = UI.column([value, detail], spacing: 3, fill: false)
         info.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let row = UI.row([ordinal.fixedWidth(20), tile, info, UI.spacer(), arrow, outbound], spacing: 10)
+        let row = UI.row([ordinal.fixedWidth(20), tile, info, UI.spacer(), hits, arrow, outbound], spacing: 10)
         addSubview(row)
         row.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -334,7 +363,20 @@ import AppKit
         scope.stringValue = rule.scope
         scopeIcon.image = NSImage(systemSymbolName: rule.scopeSymbol, accessibilityDescription: nil)
         outbound.set(rule.outbound, tint: Page.rules.accent)
-        setAccessibilityLabel("第 \(rule.index + 1) 条，\(rule.kindTitle) \(rule.value)，\(rule.scope)，出口 \(rule.outbound)")
+        summary = "第 \(rule.index + 1) 条，\(rule.kindTitle) \(rule.value)，\(rule.scope)，出口 \(rule.outbound)"
+        setAccessibilityLabel(summary)
+    }
+
+    @objc private func openHits() { onHits?() }
+
+    /// Active connections this rule decided. Hidden at zero.
+    func setHits(_ count: Int) {
+        let text = count > 0 ? "命中 \(count)" : ""
+        guard hits.stringValue != text else { return }
+        hits.stringValue = text
+        hits.isHidden = text.isEmpty
+        hits.toolTip = count > 0 ? "当前有 \(count) 个连接由这条规则决定，点按查看" : nil
+        setAccessibilityLabel(summary + (count > 0 ? "，当前命中 \(count) 个连接" : ""))
     }
 }
 

@@ -32,7 +32,13 @@ import QuartzCore
     private lazy var login = ActionButton("登录 Tailscale", symbol: "arrow.up.right.square") { [weak self] in self?.authorize() }
     private lazy var collapse = ActionButton("",symbol:"rectangle.compress.vertical") { [weak self] in self?.foldAll() }
     private lazy var restore = ActionButton("",symbol:"arrow.counterclockwise") { [weak self] in self?.showDefaults() }
+    private lazy var speed = ActionButton("测速", symbol: "bolt") { [weak self] in self?.test([]) }
+    private lazy var dns = ActionButton("DNS", symbol: "server.rack") { [weak self] in self?.editDNS() }
+    private var latencyKey = ""
     private var restorable: [String] = []
+    /// Tiles on screen, so live connection counts update without a rebuild.
+    private var liveTiles: [(tag: String, tile: PolicyTile)] = []
+    private var load: [String: Int] = [:]
     private var searching: Bool { !search.stringValue.trimmed.isEmpty }
     private var collapsed: Set<String> {
         get { searching ? searchFolded : folded }
@@ -47,14 +53,15 @@ import QuartzCore
         search.delegate = self
         search.setAccessibilityLabel("搜索策略组或节点")
         search.fixedWidth(226)
-        titleActions = [editor]
+        titleActions = [dns, editor]
+        speed.toolTip = "测试全部节点延迟"
         collapse.imagePosition = .imageOnly
         collapse.toolTip = "展开或折叠全部策略组"
         collapse.setAccessibilityLabel("展开或折叠全部策略组")
         restore.toolTip = "恢复策略组默认值"
         restore.setAccessibilityLabel("恢复策略组默认值")
         login.isHidden = true
-        display([UI.row([search,UI.spacer(),login,restore,collapse]),tailscale,body])
+        display([UI.row([search,UI.spacer(),login,speed,restore,collapse]),tailscale,body])
         loaded = true
         render(force:true)
     }
@@ -80,6 +87,12 @@ import QuartzCore
         login.isEnabled = !model.busy && !login.isHidden
         let source = model.policySource
         restore.isEnabled = !model.busy
+        updateLatency()
+        let nextLoad = model.running ? model.insights.nodeLoad : [:]
+        if nextLoad != load {
+            load = nextLoad
+            for entry in liveTiles { entry.tile.setLoad(load[entry.tag] ?? 0) }
+        }
         guard force || original != model.workspace.profile || active != source || picks != model.settings.selections else { return }
         original = model.workspace.profile
         active = source; picks = model.settings.selections
@@ -184,6 +197,57 @@ import QuartzCore
         }
     }
 
+    /// Latency colors follow common proxy clients: quick, usable, slow, and
+    /// failed stay distinct from the page tint used for selection.
+    static func latencyColor(_ grade: LatencyViewModel.Grade) -> NSColor {
+        switch grade {
+        case .fast: .systemTeal
+        case .medium: .hpAmber
+        case .slow: .systemOrange
+        case .failed: .systemRed
+        case .untested, .testing: .tertiaryLabelColor
+        }
+    }
+
+    private var canTest: Bool { model.isPreview || model.running || (model.connected && model.status.localAttached) }
+
+    private func test(_ tags: [String]) {
+        guard !model.testingTags.contains(where: { tags.isEmpty || tags.contains($0) }) else { return }
+        let model = model
+        Task { @MainActor in
+            do { try await model.testLatency(tags) }
+            catch { UI.message(error.localizedDescription, warning: true) }
+        }
+    }
+
+    /// Latency and test state update tiles and headers in place.
+    private func updateLatency() {
+        let testing = model.testingTags
+        let key = "\(model.latency.count)|\(testing.sorted())|\(model.latency.map { "\($0.key)\($0.value.delay ?? -1)" }.sorted())|\(canTest)"
+        guard key != latencyKey else { return }
+        latencyKey = key
+        speed.isEnabled = canTest && testing.isEmpty
+        for entry in liveTiles { applyLatency(entry.tile, tag: entry.tag) }
+        for group in projection?.groups ?? [] {
+            sections[group.tag]?.setTesting(group.nodes.contains { testing.contains($0.tag) }, available: canTest)
+        }
+    }
+
+    private func applyLatency(_ tile: PolicyTile, tag: String) {
+        let result = model.latency[tag]
+        let testing = model.testingTags.contains(tag)
+        let grade = LatencyViewModel.grade(result, testing: testing)
+        tile.setLatency(grade == .untested ? "" : LatencyViewModel.text(result, testing: testing), color: Self.latencyColor(grade))
+    }
+
+    private func editDNS() {
+        guard view.window?.attachedSheet == nil else { return }
+        let sheet = DNSSheet(model, navigate)
+        sheet.usesWindowCanvas = true
+        sheet.preferredContentSize = NSSize(width: 760, height: 470)
+        presentAsSheet(sheet)
+    }
+
     private func edit() {
         guard view.window?.attachedSheet == nil else { return }
         let form = ProfileScreen(model,navigate)
@@ -217,6 +281,7 @@ import QuartzCore
 
     private func rebuild() {
         guard let visible = projection?.filtered(search.stringValue) else { return }
+        liveTiles.removeAll()
         restorable = visible.groups.filter(\.canReset).map(\.tag)
         restore.isHidden = restorable.isEmpty
         order = visible.groups.map(\.tag)
@@ -231,6 +296,13 @@ import QuartzCore
             let section = sections[tag] ?? PolicyDisclosure(tag: tag, collapsed: closed) { [weak self] next in
                 self?.setFolded([tag], to: next)
             }
+            if section.onTest == nil {
+                section.onTest = { [weak self] in
+                    guard let self, let group = self.projection?.groups.first(where: { $0.tag == tag }) else { return }
+                    self.test(group.nodes.map(\.tag))
+                }
+            }
+            section.setTesting(group.nodes.contains { model.testingTags.contains($0.tag) }, available: canTest)
             sections[tag] = section
             if section.collapsed != closed {
                 section.target(collapsed: closed, at: 0, animated: false)
@@ -305,6 +377,9 @@ import QuartzCore
                 } else if group?.kind == "selector", group?.canSelect == false {
                     button.toolTip = "策略组暂不可用"
                 }
+                button.setLoad(load[node.tag] ?? 0)
+                applyLatency(button, tag: node.tag)
+                liveTiles.append((node.tag, button))
                 tiles.append(button)
             }
             while tiles.count < columns { tiles.append(NSView()) }
@@ -357,6 +432,11 @@ private final class DisclosureObservation {
     private let selectable: Bool
     private let change: Change
     private let check = UI.symbol("checkmark.circle.fill", size: 15, tint: Page.profile.accent)
+    private let load = UI.text("", 11, .medium, .secondaryLabelColor, mono: true)
+    private let latency = UI.text("", 12, .semibold, mono: true)
+    private var name = ""
+    private var loadCount = 0
+    private var latencyText = ""
     enum Change { case none, arrived, left }
 
     init(_ node: PolicyViewModel.Node, selectable: Bool, change: Change, onSelect: @escaping () -> Void) {
@@ -373,7 +453,24 @@ private final class DisclosureObservation {
         let kind = UI.text(detail,11,.regular,.secondaryLabelColor)
         kind.isHidden = detail == node.tag
         name.isSelectable = false; kind.isSelectable = false
-        var items: [NSView] = [UI.column([name,kind],spacing:3)]
+        self.name = node.tag
+        load.isSelectable = false
+        load.alignment = .right
+        load.setContentCompressionResistancePriority(.required, for: .horizontal)
+        load.isHidden = true
+        latency.isSelectable = false
+        latency.alignment = .right
+        latency.setContentCompressionResistancePriority(.required, for: .horizontal)
+        latency.isHidden = true
+        let figures = NSStackView(views: [latency, load])
+        figures.orientation = .vertical
+        figures.alignment = .trailing
+        figures.spacing = 3
+        figures.detachesHiddenViews = true
+        let labels = UI.column([name,kind],spacing:3)
+        labels.setHuggingPriority(.init(1), for: .horizontal)
+        figures.setHuggingPriority(.required, for: .horizontal)
+        var items: [NSView] = [labels, figures]
         if chosen { items.append(check.fixedWidth(18)) }
         addPinned(UI.row(items,spacing:7),inset:12)
         fixedHeight(60)
@@ -384,6 +481,33 @@ private final class DisclosureObservation {
         applyColors(animated: false)
     }
     required init?(coder:NSCoder){nil}
+
+    /// Active connections through this node right now. Updated in place.
+    func setLoad(_ count: Int) {
+        let text = count > 0 ? "\(count) 连接" : ""
+        guard load.stringValue != text else { return }
+        load.stringValue = text
+        load.isHidden = text.isEmpty
+        load.textColor = chosen ? Page.profile.accent : .secondaryLabelColor
+        load.toolTip = count > 0 ? "\(count) 个活跃连接" : nil
+        loadCount = count
+        describe()
+    }
+
+    /// Latency in the style of Yacd and SFM: colored text by grade.
+    func setLatency(_ text: String, color: NSColor) {
+        latency.textColor = color
+        guard latencyText != text else { return }
+        latencyText = text
+        latency.stringValue = text
+        latency.isHidden = text.isEmpty
+        describe()
+    }
+
+    private func describe() {
+        setAccessibilityLabel([name, chosen ? "已选中" : "", latencyText,
+                               loadCount > 0 ? "\(loadCount) 个活跃连接" : ""].filter { !$0.isEmpty }.joined(separator: "，"))
+    }
 
     private var fillColor: NSColor { chosen ? Page.profile.accent.wash(0.1, dark: 0.18) : NSColor.labelColor.wash(0.033, dark: 0.05) }
     private var edgeColor: NSColor { chosen ? Page.profile.accent.withAlphaComponent(0.75) : NSColor.labelColor.wash(0.085, dark: 0.12) }

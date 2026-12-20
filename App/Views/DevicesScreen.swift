@@ -102,6 +102,10 @@ import AppKit
             detail.bottomAnchor.constraint(equalTo: split.bottomAnchor)
         ])
         panel.onEdit = { [weak self] in self?.editSelected() }
+        panel.onConnections = { [weak self] filter in
+            ConnectionsScreen.pending = .device(filter)
+            self?.navigate(.connections)
+        }
         panel.onManaged = { [weak self] enabled in
             guard let self, let row = self.list.selected else { return }
             var policy = row.policy; policy.managed = enabled

@@ -139,6 +139,9 @@ import QuartzCore
     var samples: [GatewayRate] = [] { didSet { needsDisplay = true } }
     private var hoverX: CGFloat?
     private var tracking: NSTrackingArea?
+    /// A dragged span, in plot x coordinates. Cleared by a plain click.
+    private var span: (start: CGFloat, end: CGFloat)?
+    private var dragging = false
 
     private var area: NSRect { NSRect(x: 4, y: 22, width: bounds.width - 74, height: bounds.height - 31) }
 
@@ -157,6 +160,28 @@ import QuartzCore
     }
     override func mouseExited(with event: NSEvent) {
         hoverX = nil
+        needsDisplay = true
+    }
+    private func clamped(_ event: NSEvent) -> CGFloat {
+        min(area.maxX, max(area.minX, convert(event.locationInWindow, from: nil).x))
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard !samples.isEmpty else { return }
+        let x = clamped(event)
+        span = (x, x)
+        dragging = true
+        needsDisplay = true
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging, let start = span?.start else { return }
+        span = (start, clamped(event))
+        hoverX = nil
+        needsDisplay = true
+    }
+    override func mouseUp(with event: NSEvent) {
+        dragging = false
+        // A click without a drag clears the span.
+        if let span, abs(span.end - span.start) < 4 { self.span = nil }
         needsDisplay = true
     }
 
@@ -199,7 +224,8 @@ import QuartzCore
         guard let last = samples.last else { return }
         drawSeries(\.download, color: Self.downloadTint, last: last, ceiling: ceiling)
         drawSeries(\.upload, color: Self.uploadTint, last: last, ceiling: ceiling)
-        if let hoverX { drawReadout(at: hoverX, last: last, ceiling: ceiling) }
+        if let span, abs(span.end - span.start) >= 4 { drawSpan(span) }
+        else if let hoverX { drawReadout(at: hoverX, last: last, ceiling: ceiling) }
     }
 
     /// Monotone cubic interpolation keeps the curve smooth without dipping
@@ -249,6 +275,35 @@ import QuartzCore
         NSBezierPath(ovalIn: NSRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)).fill()
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: end.x - 2.5, y: end.y - 2.5, width: 5, height: 5)).fill()
+    }
+
+    /// Peak and average over the dragged span, in the same bubble as the
+    /// hover readout.
+    private func drawSpan(_ span: (start: CGFloat, end: CGFloat)) {
+        let low = min(span.start, span.end), high = max(span.start, span.end)
+        let band = NSRect(x: low, y: area.minY, width: high - low, height: area.height)
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: band, xRadius: 4, yRadius: 4).fill()
+        let from = Double((low - area.minX) / area.width), to = Double((high - area.minX) / area.width)
+        guard let stats = RateHistory(samples: samples).stats(in: from...to) else { return }
+        func rate(_ value: Double) -> String { let f = RateScale.format(value); return f.number + " " + f.unit }
+        let strong: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        let weak: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
+        let text = NSMutableAttributedString()
+        text.append(NSAttributedString(string: "峰值\n", attributes: weak))
+        text.append(NSAttributedString(string: "↓ \(rate(stats.peakDownload))   ↑ \(rate(stats.peakUpload))\n", attributes: strong))
+        text.append(NSAttributedString(string: "平均\n", attributes: weak))
+        text.append(NSAttributedString(string: "↓ \(rate(stats.averageDownload))   ↑ \(rate(stats.averageUpload))", attributes: strong))
+        let size = text.boundingRect(with: NSSize(width: 260, height: 120), options: .usesLineFragmentOrigin).size
+        var box = NSRect(x: high + 10, y: area.maxY - size.height - 14, width: size.width + 16, height: size.height + 12)
+        if box.maxX > area.maxX { box.origin.x = max(area.minX, low - 10 - box.width) }
+        let bubble = NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.92).setFill()
+        bubble.fill()
+        NSColor.labelColor.withAlphaComponent(0.1).setStroke()
+        bubble.lineWidth = 0.5
+        bubble.stroke()
+        text.draw(with: box.insetBy(dx: 8, dy: 6), options: .usesLineFragmentOrigin)
     }
 
     private func drawReadout(at x: CGFloat, last: GatewayRate, ceiling: Double) {
@@ -411,6 +466,7 @@ import QuartzCore
     private let ipv6 = Pill("", tint: .secondaryLabelColor)
     private let issue = UI.text("", 13, .medium)
     private var wasRunning: Bool?
+    private let ranking = TrafficRanking()
     private lazy var devices = ActivityPanel("网关设备", symbol: Page.devices.icon, tint: Page.devices.accent, device: true) { [weak self] in self?.navigate(.devices) }
     private lazy var connections = ActivityPanel("活跃连接", symbol: Page.connections.icon, tint: Page.connections.accent, device: false) { [weak self] in self?.navigate(.connections) }
     private lazy var warning: Surface = {
@@ -435,7 +491,16 @@ import QuartzCore
         let chart = UI.card([readings, plot], padding: 18)
         let activity = UI.row([devices.card, connections.card], spacing: 16)
         activity.distribution = .fillEqually
-        display([warning, hero, chart, activity])
+        ranking.onOpen = { [weak self] dimension, share in
+            guard let self else { return }
+            switch dimension {
+            case .outbound: ConnectionsScreen.pending = .outbound(share.name)
+            case .host: ConnectionsScreen.pending = .query(share.name)
+            case .device: self.navigate(.devices); return
+            }
+            self.navigate(.connections)
+        }
+        display([warning, hero, chart, ranking, activity])
         loaded = true
         render(force: true)
     }
@@ -483,6 +548,7 @@ import QuartzCore
         let activity = OverviewViewModel.activity(devices: model.devices, policies: model.settings.devices, traffic: traffic, live: live)
         devices.update(total: activity.deviceTotal, lines: activity.devices, placeholder: "暂无接入设备")
         connections.update(total: activity.connectionTotal, lines: activity.connections, placeholder: "暂无活跃连接")
+        ranking.update(live ? model.insights : .empty)
     }
 }
 

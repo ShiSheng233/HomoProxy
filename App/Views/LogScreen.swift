@@ -2,7 +2,7 @@ import AppKit
 import UserNotifications
 
 /// Health at a glance, the current fault if any, then the event history.
-@MainActor final class LogScreen: Screen {
+@MainActor final class LogScreen: Screen, NSSearchFieldDelegate {
     private enum Health { case good, warning, idle }
     private var last: [HP_Event] = []
     private var previousState = ""
@@ -71,64 +71,131 @@ import UserNotifications
         last = events
         notify.isEnabled = !model.isPreview
         if titleActions.isEmpty { titleActions = [guide,notify] }
+        buildIfNeeded()
 
         let names: [String] = ["VM 网关","DHCP","IPv6","DNS","代理连接","本机代理"]
         let notes: [String] = ["","","","近一分钟","近一分钟",""]
         let signs: [String] = ["cube.transparent","number","globe","magnifyingglass","arrow.left.arrow.right","laptopcomputer"]
         var tiles: [NSView] = names.indices.map { tile(signs[$0], names[$0], note: notes[$0], value: values[$0], health: healths[$0]) }
-        var grid: [NSView] = []
+        for old in grid.arrangedSubviews { old.removeFromSuperview() }
         while !tiles.isEmpty {
             let row = UI.row(Array(tiles.prefix(3)), spacing: 12)
             row.distribution = .fillEqually
-            grid.append(row)
+            grid.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
             tiles.removeFirst(min(3, tiles.count))
         }
-        var sections: [NSView] = []
-        if !fault.isEmpty {
-            let icon = IconTile("exclamationmark.triangle.fill", size: 26, tint: .systemOrange)
-            let text = NSTextField(wrappingLabelWithString: fault)
-            text.font = .systemFont(ofSize: 13, weight: .medium)
-            sections.append(UI.card([UI.row([icon, text], spacing: 10)], padding: 12))
-        }
-        sections.append(UI.column(grid, spacing: 12))
+        faultText.stringValue = fault
+        faultCard.isHidden = fault.isEmpty
+        logs.update(events: events)
+        showLog()
+    }
+
+    // MARK: Log
+
+    private var logs = LogViewModel()
+    private var built = false
+    private let grid = UI.column([], spacing: 12)
+    private let faultText = NSTextField(wrappingLabelWithString: "")
+    private lazy var faultCard: Surface = {
+        let icon = IconTile("exclamationmark.triangle.fill", size: 26, tint: .systemOrange)
+        faultText.font = .systemFont(ofSize: 13, weight: .medium)
+        return UI.card([UI.row([icon, faultText], spacing: 10)], padding: 12)
+    }()
+    private let level = NSSegmentedControl(labels: ["全部", "警告", "错误"], trackingMode: .selectOne, target: nil, action: nil)
+    private let query = NSSearchField()
+    private let rows = UI.column([], spacing: 4)
+    private var shownEntries: [LogViewModel.Entry]?
+
+    override var searchField: NSSearchField? { query }
+
+    /// Built once, so filters and search keep focus while events arrive.
+    private func buildIfNeeded() {
+        guard !built else { return }
+        built = true
+        level.controlSize = .small
+        level.selectedSegment = 0
+        level.target = self
+        level.action = #selector(changeLevel)
+        level.setAccessibilityLabel("记录级别")
+        query.placeholderString = "搜索记录"
+        query.controlSize = .small
+        query.delegate = self
+        query.fixedWidth(180)
+        query.setAccessibilityLabel("搜索记录")
         let heading = UI.text("故障记录", 13, .semibold, .secondaryLabelColor)
         heading.isSelectable = false
-        sections.append(heading)
-        var rows = [NSView]()
-        for e in events.prefix(80) {
+        let header = UI.row([heading, UI.spacer(), query, level], spacing: 8)
+        display([faultCard, grid, header, UI.card([rows], padding: 14)])
+    }
+
+    @objc private func changeLevel() {
+        logs.levelFilter = LogViewModel.Level(rawValue: level.selectedSegment) ?? .all
+        showLog()
+        rows.revealContent(y: 3)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        logs.query = query.stringValue.trimmed
+        showLog()
+    }
+
+    private func showLog() {
+        for item in LogViewModel.Level.allCases {
+            let count = logs.levelCounts[item] ?? 0
+            let name = ["全部", "警告", "错误"][item.rawValue]
+            level.setLabel(count > 0 && item != .all ? "\(name) \(count)" : name, forSegment: item.rawValue)
+        }
+        guard logs.entries != shownEntries else { return }
+        shownEntries = logs.entries
+        for old in rows.arrangedSubviews { old.removeFromSuperview() }
+        var views = [NSView]()
+        for e in logs.entries.prefix(80) {
             let warning = e.level != "info"
             let icon = UI.symbol(warning ? "exclamationmark.triangle.fill" : "info.circle", size: 13,
                                  tint: warning ? .systemOrange : .tertiaryLabelColor).fixedWidth(18)
             let category = Pill(e.category, tint: warning ? .systemOrange : .secondaryLabelColor, size: 10.5)
-            let text = NSTextField(wrappingLabelWithString:e.message); text.isSelectable = true
+            let text = NSTextField(wrappingLabelWithString: e.message); text.isSelectable = true
             text.font = .systemFont(ofSize: 13)
-            let time = UI.text(formatTime(e.time),11,.regular,.tertiaryLabelColor, mono: true)
-            time.setContentCompressionResistancePriority(.required,for:.horizontal)
-            if !rows.isEmpty { rows.append(UI.hairline()) }
-            let line = UI.row([icon, category, text, UI.spacer(), time], spacing: 10)
+            var items: [NSView] = [icon, category, text, UI.spacer()]
+            // Repeats fold into one line with a count and the span of time.
+            if e.repeats > 1 {
+                let count = Pill("×\(e.repeats)", tint: warning ? .systemOrange : .secondaryLabelColor, size: 10.5, strength: 0.08)
+                count.toolTip = "重复 \(e.repeats) 次"
+                items.append(count)
+            }
+            let stamp = e.repeats > 1 && e.lastTime != e.time ? formatTime(e.time) + " – " + formatTime(e.lastTime) : formatTime(e.lastTime)
+            let time = UI.text(stamp, 11, .regular, .tertiaryLabelColor, mono: true)
+            time.setContentCompressionResistancePriority(.required, for: .horizontal)
+            items.append(time)
+            if !views.isEmpty { views.append(UI.hairline()) }
+            let line = UI.row(items, spacing: 10)
             line.heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
-            rows.append(line)
+            views.append(line)
         }
-        if rows.isEmpty {
-            let empty = EmptyState(symbol: "checkmark.seal", title: "暂无记录")
+        if views.isEmpty {
+            let filtered = !logs.query.isEmpty || logs.levelFilter != .all
+            let empty = EmptyState(symbol: filtered ? "magnifyingglass" : "checkmark.seal", title: filtered ? "没有匹配的记录" : "暂无记录")
             empty.fixedHeight(150)
-            rows.append(empty)
+            views.append(empty)
         }
-        sections.append(UI.card([UI.column(rows, spacing: 4)], padding: 14))
-        display(sections)
+        for view in views {
+            rows.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+        }
     }
 
     private func tile(_ symbol: String, _ name: String, note: String, value: String, health: Health) -> NSView {
         let tint: NSColor = health == .warning ? .systemOrange : Page.logs.accent
         let icon = IconTile(symbol, size: 30, tint: health == .idle ? .secondaryLabelColor : tint, prominent: health != .idle)
         let title = UI.text(name, 12, .medium, .secondaryLabelColor)
-        let caption = note.isEmpty ? title : UI.row([title, UI.text(note, 10.5, .regular, .tertiaryLabelColor)], spacing: 5)
         let reading = UI.text(value, 14, .semibold, health == .warning ? .systemOrange : health == .idle ? .secondaryLabelColor : .labelColor)
         reading.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        let labels = UI.column([caption, reading], spacing: 2)
+        let labels = UI.column([title, reading], spacing: 2)
         let card = UI.card([UI.row([icon, labels], spacing: 10)], padding: 12)
         card.setAccessibilityElement(true)
-        card.setAccessibilityLabel("\(name)，\(value)")
+        card.setAccessibilityLabel("\(name)，\(note.isEmpty ? "" : note)\(value)")
+        card.toolTip = note.isEmpty ? nil : note + value
         return card
     }
 }

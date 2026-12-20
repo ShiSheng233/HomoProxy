@@ -21,4 +21,4 @@ HomoProxy 一栏依据当前源码和[离线家庭网络用例](../Gateway/inter
 - **追溯规则。** [连接记录](../Gateway/internal/engine/trace_test.go)保留建立连接时的选择，切换节点后仍可查看原路径。配置规则能定位到原始序号。[复杂条件和规则集](../Gateway/internal/profile/trace.go)只显示类别，无法定位规则集内的具体条目。
 - **同时开启本机代理和 VM 网关。** 两者均从[选定的有线网口](../Gateway/internal/engine/port.go)上网。[本机隧道](../SystemExtension/TunnelLayout.swift)排除家庭网段，[网关排除 Mac 自身地址](../Gateway/internal/lan/host.go)。关闭家庭 IPv6 接管后，[本机代理仍处理 IPv6](../Gateway/internal/profile/networks_test.go)。[路由器优先级和设备兼容性](https://kb.nssurge.com/surge-knowledge-base/zh/technotes/ipv6-ra)仍可能导致家庭设备直连。
 
-HomoProxy 仅统计经过自身的流量，[每个代理实例近期最多保留 128 条连接](../Gateway/internal/engine/stats.go)。退出管理界面后，家庭网关可继续运行，[订阅检查](../App/ViewModels/HomeViewModel.swift)会暂停。当前离线用例无法确认真实网口、系统网络扩展与家庭设备同时运行时的表现。
+HomoProxy 仅统计经过自身的流量。本机和网关[共用一个 sing-box](../Gateway/internal/control/mac.go)，[合计保留最近 128 条连接](../Gateway/internal/engine/stats.go)，按来源分开查看。退出管理界面后，家庭网关可继续运行，[订阅检查](../App/ViewModels/HomeViewModel.swift)会暂停。当前离线用例无法确认真实网口、系统网络扩展与家庭设备同时运行时的表现。

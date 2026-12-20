@@ -65,3 +65,37 @@ extension PageTint {
         }
     }
 }
+
+/// Concentric radii: a box inset by p inside a container of radius R gets
+/// R - p, so both corners share one center. Pills and circles stay round.
+enum Radius {
+    static let card: CGFloat = 20
+    /// Rows inside a list card padded by `Inset.list`.
+    static let row: CGFloat = card - Inset.list
+    /// Tiles inside a grid card padded by `Inset.grid`.
+    static let tile: CGFloat = card - Inset.grid
+    static let control: CGFloat = 8
+    static let icon: CGFloat = 9
+}
+
+enum Inset {
+    static let card: CGFloat = 16
+    static let list: CGFloat = 8
+    static let grid: CGFloat = 10
+    static let page: CGFloat = 24
+}
+
+extension NSColor {
+    /// A wash of the given color that stays readable on glass in both looks.
+    func wash(_ light: CGFloat, dark: CGFloat? = nil) -> NSColor {
+        NSColor(name: nil) { look in
+            let isDark = look.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            var resolved = self
+            look.performAsCurrentDrawingAppearance { resolved = self.usingColorSpace(.sRGB) ?? self }
+            return resolved.withAlphaComponent(isDark ? (dark ?? light * 1.45) : light)
+        }
+    }
+    static var hpHover: NSColor { NSColor.labelColor.wash(0.045, dark: 0.07) }
+    static var hpPressed: NSColor { NSColor.labelColor.wash(0.08, dark: 0.11) }
+    static var hpHairline: NSColor { NSColor.labelColor.wash(0.08, dark: 0.1) }
+}

@@ -21,7 +21,7 @@ import AppKit
 
     func change(to next: Page, animated: Bool) {
         guard next != page else { return }
-        guard animated, allowsInteractionMotion else {
+        guard animated, allowsInteractionMotion, !Motion.reduced else {
             page = next
             finish()
             return
@@ -32,7 +32,7 @@ import AppKit
             while !Task.isCancelled {
                 guard let self else { return }
                 let t = (CACurrentMediaTime() - start) / TabTransition.duration
-                guard t < 1, self.allowsInteractionMotion else { self.finish(); return }
+                guard t < 1, self.window?.isVisible == true else { self.finish(); return }
                 self.advance(t)
                 do { try await Task.sleep(for:.milliseconds(16)) } catch { return }
             }

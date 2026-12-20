@@ -1,5 +1,13 @@
 import AppKit
 
+@MainActor final class HairlineView: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.hpHairline.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 0.5).fill()
+    }
+}
+
 @MainActor enum UI {
     static func text(_ value: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular,
                      _ color: NSColor = .labelColor, mono: Bool = false) -> NSTextField {
@@ -67,11 +75,49 @@ import AppKit
         grid.column(at: 0).width = 110
         grid.column(at: 1).xPlacement = .fill
         grid.yPlacement = .center
-        for (index, field) in fields.enumerated() { field.1.setAccessibilityLabel(titles[index].stringValue) }
+        for (index, field) in fields.enumerated() {
+            field.1.setAccessibilityLabel(titles[index].stringValue)
+            // A fixed-width field cannot fill the same column as a wider one.
+            let fixedWidth = field.1.constraints.contains {
+                $0.isActive && $0.firstAttribute == .width && $0.secondItem == nil && $0.relation == .equal
+            }
+            if fixedWidth || field.1 is NSSwitch || (field.1 as? NSButton).map({ $0.bezelStyle != .push && $0.bezelStyle != .glass }) == true {
+                grid.cell(atColumnIndex: 1, rowIndex: index).xPlacement = .leading
+            }
+        }
         return grid
     }
-    static func card(_ views: [NSView], padding: CGFloat = 18) -> Surface {
+    static func card(_ views: [NSView], padding: CGFloat = Inset.card) -> Surface {
         Surface(content: column(views), padding: padding)
+    }
+    /// A card heading: a small tinted tile, a title and optional trailing views.
+    static func heading(_ symbol: String, _ title: String, tint: NSColor, trailing: [NSView] = []) -> NSStackView {
+        let tile = IconTile(symbol, size: 24, tint: tint)
+        let name = UI.text(title, 14, .semibold)
+        name.isSelectable = false
+        return row([tile, name, spacer()] + trailing, spacing: 9).fixedHeight(26)
+    }
+    /// System Settings style rows: label leading, value trailing, hairlines
+    /// inset between rows.
+    static func grouped(_ rows: [(String, NSView)], rowHeight: CGFloat = 30) -> NSStackView {
+        var views: [NSView] = []
+        for (index, (name, value)) in rows.enumerated() {
+            if index > 0 { views.append(hairline()) }
+            let label = text(name, 13, .regular, .secondaryLabelColor)
+            label.isSelectable = false
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            value.setAccessibilityLabel(name)
+            if let field = value as? NSTextField { field.alignment = .right }
+            let line = row([label, spacer(), value], spacing: 12)
+            line.heightAnchor.constraint(greaterThanOrEqualToConstant: rowHeight).isActive = true
+            views.append(line)
+        }
+        return column(views, spacing: 0)
+    }
+    static func hairline() -> NSView {
+        let line = HairlineView()
+        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        return line
     }
     static func link(_ name: String, _ title: String, _ value: String, active: Bool? = nil) -> NSStackView {
         var items: [NSView] = [symbol(name).fixedWidth(22), text(title), spacer()]
@@ -79,22 +125,49 @@ import AppKit
         items.append(text(value, 13, .medium, .secondaryLabelColor, mono: true))
         return row(items)
     }
+    /// Confirm before something that cannot be undone. Attach to the window
+    /// as a sheet when one is visible; otherwise fall back to an app alert.
     static func answer(_ title: String, message: String, accept: String, destructive: Bool = false) -> Bool {
+        alert(title, message: message, accept: accept, destructive: destructive).runModal() == .alertFirstButtonReturn
+    }
+    static func confirm(_ title: String, message: String, accept: String, destructive: Bool = false,
+                        in window: NSWindow?, then run: @escaping () -> Void) {
+        let panel = alert(title, message: message, accept: accept, destructive: destructive)
+        guard let window, window.isVisible, window.attachedSheet == nil else {
+            if panel.runModal() == .alertFirstButtonReturn { run() }
+            return
+        }
+        panel.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { run() }
+        }
+    }
+    private static func alert(_ title: String, message: String, accept: String, destructive: Bool) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = title; alert.informativeText = message
+        if destructive { alert.alertStyle = .warning }
         let primary = alert.addButton(withTitle: accept)
         primary.hasDestructiveAction = destructive
         let cancel = alert.addButton(withTitle: "取消")
         cancel.keyEquivalent = "\u{1b}"
-        if destructive { primary.keyEquivalent = "" }
-        return alert.runModal() == .alertFirstButtonReturn
+        if destructive { primary.keyEquivalent = "" ; cancel.keyEquivalent = "\r" }
+        return alert
     }
+    /// Results of the person's own action are toasts. Problems they must act
+    /// on stay alerts.
     static func message(_ message: String, warning: Bool = false) {
+        if !warning, ToastCenter.shared.show(message, kind: .info) { return }
         let alert = NSAlert()
         alert.alertStyle = warning ? .warning : .informational
         alert.messageText = message
         alert.addButton(withTitle: "好")
-        alert.runModal()
+        if let window = ToastCenter.shared.host?.window, window.isVisible, window.attachedSheet == nil, NSApp.isActive {
+            alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
+        }
+    }
+    static func done(_ message: String) {
+        if !ToastCenter.shared.show(message, kind: .done) { self.message(message) }
     }
     static func edit(_ title: String, content: NSView, width: CGFloat = 430, action: String = "保存",
                      validate: () throws -> Void) -> Bool {
@@ -118,18 +191,34 @@ import AppKit
 }
 
 @MainActor final class ActionButton: NSButton {
+    enum Role { case standard, primary, toolbar, icon }
     private let block: () -> Void
-    init(_ title: String, symbol: String? = nil, primary: Bool = false, block: @escaping () -> Void) {
+    init(_ title: String, symbol: String? = nil, primary: Bool = false, role: Role? = nil, block: @escaping () -> Void) {
         self.block = block
         super.init(frame: .zero)
         self.title = title
-        bezelStyle = .rounded
+        bezelStyle = .push
+        controlSize = .regular
         if let symbol {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: title.isEmpty ? nil : title)
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            imageHugsTitle = true
             alignment = .center
         }
-        if primary { bezelColor = .hpAccent }
+        switch role ?? (primary ? .primary : .standard) {
+        case .primary:
+            tintProminence = .primary
+            keyEquivalent = "\r"
+        case .icon:
+            isBordered = false
+            imagePosition = .imageOnly
+            contentTintColor = .secondaryLabelColor
+            symbolConfiguration = .init(pointSize: 13, weight: .semibold)
+        case .toolbar:
+            bezelStyle = .toolbar
+        case .standard:
+            break
+        }
         target = self; action = #selector(activate)
         setContentHuggingPriority(.required, for: .horizontal)
     }
@@ -139,17 +228,27 @@ import AppKit
 
 /// Let AppKit own refraction and accessibility. The content surface retains
 /// legibility when the system uses reduced transparency or an offscreen pass.
+/// A surface with an action also responds to hover and press as one piece.
 @MainActor final class Surface: NSView {
     private let material = NSGlassEffectView()
     private let panel = NSView()
-    init(content: NSView, padding: CGFloat) {
+    private var tracking: NSTrackingArea?
+    private var hovering = false
+    private var pressing = false
+    var onPress: (() -> Void)? {
+        didSet {
+            setAccessibilityRole(onPress == nil ? .group : .button)
+            updateTrackingAreas()
+        }
+    }
+    init(content: NSView, padding: CGFloat, radius: CGFloat = Radius.card) {
         super.init(frame:.zero)
         wantsLayer = true
         material.style = .clear
-        material.cornerRadius = 20
+        material.cornerRadius = radius
         material.contentView = panel
         panel.wantsLayer = true
-        panel.layer?.cornerRadius = 20
+        panel.layer?.cornerRadius = radius
         panel.layer?.cornerCurve = .continuous
         panel.layer?.borderWidth = 0.65
         addPinned(material)
@@ -165,19 +264,62 @@ import AppKit
     }
     required init?(coder: NSCoder) { nil }
     override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
+    private func fill(_ lifted: Bool) -> NSColor {
         let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let color = dark ? NSColor(srgbRed:0.18,green:0.19,blue:0.23,alpha:opaque ? 1 : 0.56)
-                         : NSColor.white.withAlphaComponent(opaque ? 1 : 0.58)
-        panel.layer?.backgroundColor = color.cgColor
+        return isDarkAppearance ? NSColor(srgbRed:0.18,green:0.19,blue:0.23,alpha:opaque ? 1 : (lifted ? 0.7 : 0.56))
+                                : NSColor.white.withAlphaComponent(opaque ? 1 : (lifted ? 0.8 : 0.58))
+    }
+    override func updateLayer() {
+        let dark = isDarkAppearance
+        panel.layer?.backgroundColor = resolved(fill(hovering && !pressing))
         panel.layer?.borderColor = NSColor.white.withAlphaComponent(dark ? 0.15 : 0.87).cgColor
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOffset = CGSize(width:0,height:-3)
-        layer?.shadowOpacity = dark ? 0.13 : 0.055
-        layer?.shadowRadius = 7
+        layer?.shadowOpacity = Float(dark ? 0.13 : 0.055) * (hovering ? 1.6 : 1)
+        layer?.shadowRadius = hovering ? 10 : 7
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking); self.tracking = nil }
+        guard onPress != nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    private func setHover(_ value: Bool) {
+        guard hovering != value else { return }
+        hovering = value
+        panel.animateLayerColor("backgroundColor", to: resolved(fill(value)))
+        needsDisplay = true
+    }
+    override func mouseEntered(with event: NSEvent) { if onPress != nil { setHover(true) } }
+    override func mouseExited(with event: NSEvent) {
+        setHover(false)
+        if pressing { pressing = false; press(false) }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard onPress != nil, let hit = super.hitTest(point) else { return super.hitTest(point) }
+        return hit is NSControl ? hit : self
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard onPress != nil else { return super.mouseDown(with: event) }
+        pressing = true
+        press(true, scale: 0.99)
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard onPress != nil else { return super.mouseUp(with: event) }
+        let fire = pressing && bounds.contains(convert(event.locationInWindow, from: nil))
+        pressing = false
+        press(false)
+        if fire { onPress?() }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 }
 
 extension NSView {

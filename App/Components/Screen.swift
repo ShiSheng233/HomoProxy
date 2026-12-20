@@ -8,6 +8,11 @@ import AppKit
     var titleActions: [NSButton] = []
     private lazy var document = Flipped()
     private var mainStack: NSStackView?
+    private var listParts: [NSView] = []
+    /// The page's search field, for ⌘F.
+    var searchField: NSSearchField? { nil }
+    /// Parts that land one after another when the page appears.
+    var motionParts: [NSView] { listParts.isEmpty ? (mainStack?.arrangedSubviews.filter { !$0.isHidden } ?? []) : listParts }
     final class Flipped: NSView { override var isFlipped: Bool { true } }
 
     init(_ model: HomeViewModel, _ navigate: @escaping (Page) -> Void) {
@@ -29,6 +34,15 @@ import AppKit
         view = usesWindowCanvas ? NSView() : AmbientCanvas(page:tab)
         view.wantsLayer = true
         render(force: true)
+        // Sheets open at their preferred size instead of shrinking to the
+        // narrowest fitting layout; the user can still resize them.
+        if usesWindowCanvas, preferredContentSize.width > 0 {
+            for constraint in [view.widthAnchor.constraint(equalToConstant: preferredContentSize.width),
+                               view.heightAnchor.constraint(equalToConstant: preferredContentSize.height)] {
+                constraint.priority = .init(760)
+                constraint.isActive = true
+            }
+        }
     }
 
     /// Lists own their scrollers. Keep search controls on screen and give the
@@ -39,17 +53,18 @@ import AppKit
         body.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(header)
         view.addSubview(body)
+        listParts = [header, body]
         header.setContentHuggingPriority(.required, for: .vertical)
         header.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo:safe.leadingAnchor, constant:24),
-            header.trailingAnchor.constraint(equalTo:safe.trailingAnchor, constant:-24),
-            header.topAnchor.constraint(equalTo:safe.topAnchor, constant:24),
+            header.leadingAnchor.constraint(equalTo:safe.leadingAnchor, constant:Inset.page),
+            header.trailingAnchor.constraint(equalTo:safe.trailingAnchor, constant:-Inset.page),
+            header.topAnchor.constraint(equalTo:safe.topAnchor, constant:Inset.page),
             header.heightAnchor.constraint(equalToConstant:ceil(header.fittingSize.height)),
             body.topAnchor.constraint(equalTo:header.bottomAnchor, constant:16),
             body.leadingAnchor.constraint(equalTo:header.leadingAnchor),
             body.trailingAnchor.constraint(equalTo:header.trailingAnchor),
-            body.bottomAnchor.constraint(equalTo:safe.bottomAnchor, constant:-24)
+            body.bottomAnchor.constraint(equalTo:safe.bottomAnchor, constant:-Inset.page)
         ])
     }
 
@@ -73,7 +88,7 @@ import AppKit
         if scroll.superview == nil { installScrollView() }
         mainStack?.removeFromSuperview()
         let stack = UI.column(views, spacing: 16)
-        document.addPinned(stack, inset: 24)
+        document.addPinned(stack, inset: Inset.page)
         mainStack = stack
     }
     func render(force: Bool) { }
@@ -81,7 +96,9 @@ import AppKit
         let model = model
         model.run {
             let applied = try await model.save(workspace)
-            if let success { UI.message(applied ? success : "已保存在本机，启动家庭服务后生效。") }
+            if let success {
+                if applied { UI.done(success) } else { UI.message("已保存在本机，启动家庭服务后生效。") }
+            }
         }
     }
     func refresh() { render(force: true) }

@@ -1,5 +1,4 @@
-// Package engine embeds sing-box for a single packet source. The LAN gateway
-// supplies raw IP packets. The Network Extension supplies its own utun socket.
+// Package engine runs the shared sing-box stack for the LAN and the Mac.
 package engine
 
 import (
@@ -27,17 +26,17 @@ import (
 var ErrNotRunning = errors.New("sing-box is not running")
 
 // Engine serializes configuration changes separately from packet delivery.
-// Packets keep flowing while a replacement gateway instance starts.
+// A shared endpoint identity must never be active in two running cores.
 type Engine struct {
-	control sync.Mutex
-	active  atomic.Pointer[instance]
-	host    host
-	write   func([]byte) error
-	socket  *tunnelSocket
-	local   bool
-	closed  bool
-	traffic accounting
-	fault   atomic.Pointer[string]
+	control       sync.Mutex
+	active        atomic.Pointer[instance]
+	host          host
+	write         func([]byte) error
+	local         bool
+	closed        bool
+	traffic       accounting
+	fault         atomic.Pointer[string]
+	tailscaleDirs TailscaleDirectories
 }
 
 // Keep the system dependencies of the embedded core explicit. In-memory
@@ -61,6 +60,7 @@ func systemHost() host {
 
 type instance struct {
 	core        *box.Box
+	tailnets    tailnetCache
 	platform    *platform
 	routes      *routeTracker
 	config      string
@@ -73,22 +73,6 @@ type instance struct {
 // the control methods, which wait for pending writes during shutdown.
 func New(writePacket func([]byte) error) *Engine {
 	return &Engine{host: systemHost(), write: writePacket}
-}
-
-// NewPacketFlow connects Apple's public NEPacketTunnelFlow API using the same
-// IP stack as the gateway. It neither looks up nor opens a kernel tunnel.
-func NewPacketFlow(writePacket func([]byte) error) *Engine {
-	return &Engine{host: systemHost(), write: writePacket, local: true}
-}
-
-// NewTunnel holds its own duplicate of the Network Extension's utun socket.
-// Each core gets a separate, short-lived duplicate to allow rollback.
-func NewTunnel(fd int) (*Engine, error) {
-	socket, err := duplicateTunnel(fd)
-	if err != nil {
-		return nil, err
-	}
-	return &Engine{host: systemHost(), socket: socket, local: true}, nil
 }
 
 // Check performs sing-box parsing and construction without starting an
@@ -122,6 +106,24 @@ func prepare(config string, owner *Engine) (*instance, error) {
 			p.monitor = &portMonitor{name: opts.Route.DefaultInterface, host: h}
 		}
 	}
+	if err := p.prepareEndpoints(&opts); err != nil {
+		cancel()
+		return nil, err
+	}
+	// The last service fallback is not a rule from the user's file.
+	// Its DNS traffic is consumed internally, before connection tracking.
+	var sourceRules int
+	if opts.Route != nil {
+		sourceRules = len(opts.Route.Rules)
+	}
+	if err := appendManagedDNS(&opts); err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := p.installEndpointRegistry(ctx, opts); err != nil {
+		cancel()
+		return nil, err
+	}
 	// With a platform interface sing-box's console writer defaults to
 	// io.Discard. A profile must not redirect it to a file or stderr.
 	if service.FromContext[adapter.PlatformInterface](ctx) == nil {
@@ -148,7 +150,12 @@ func prepare(config string, owner *Engine) (*instance, error) {
 		// Passing PlatformLogWriter into box.New also enables the on-disk
 		// cache. Attach after construction to keep diagnostics in memory.
 		core.LogFactory().AttachPlatformWriter(&next.diagnostics)
-		next.routes = newRouteTracker(&owner.traffic, core.Router().Rules())
+		rules := core.Router().Rules()
+		if len(rules) != len(opts.Route.Rules) {
+			_ = next.close()
+			return nil, errors.New("unexpected compiled route count")
+		}
+		next.routes = newRouteTracker(&owner.traffic, rules[:sourceRules])
 		core.Router().AppendTracker(next.routes)
 	}
 	return next, nil
@@ -188,6 +195,11 @@ func (h host) validateManaged(opts option.Options, local bool) error {
 		return err
 	}
 	for _, outbound := range opts.Outbounds {
+		// Native selectors only validate their default at Start. Reject an
+		// invalid choice before stopping the current packet reader.
+		if g, ok := outbound.Options.(*option.SelectorOutboundOptions); ok && g.Default != "" && !slices.Contains(g.Outbounds, g.Default) {
+			return errors.New("selector default is not a member of its group")
+		}
 		if redirectsPort(outbound.Options, name) {
 			return errors.New("outbound overrides the selected network interface")
 		}
@@ -203,13 +215,20 @@ func (h host) validateManaged(opts option.Options, local bool) error {
 		}
 	}
 	for i := range opts.HTTPClients {
-		if redirectsPort(&opts.HTTPClients[i], name) {
+		client := &opts.HTTPClients[i]
+		if client.Engine != "" && client.Engine != "go" || redirectsPort(client, name) {
 			return errors.New("HTTP client overrides the selected network interface")
 		}
+		// Match the native download_detour behavior. An explicitly named
+		// direct outbound without extra options inherits our physical port.
+		client.DisableEmptyDirectCheck = client.Detour != ""
 	}
 	for _, rules := range opts.Route.RuleSet {
-		if client := rules.RemoteOptions.HTTPClient; client != nil && redirectsPort(client, name) {
-			return errors.New("rule-set client overrides the selected network interface")
+		if client := rules.RemoteOptions.HTTPClient; client != nil {
+			if client.Engine != "" && client.Engine != "go" || redirectsPort(client, name) {
+				return errors.New("rule-set client overrides the selected network interface")
+			}
+			client.DisableEmptyDirectCheck = client.Detour != ""
 		}
 	}
 	return nil
@@ -235,6 +254,7 @@ func (s *instance) start() error {
 		_ = s.close()
 		return errors.New("gateway device lookup unavailable")
 	}
+	s.tailnets.attach(s.core.Endpoint().Endpoints())
 	return nil
 }
 
@@ -251,16 +271,15 @@ func (e *Engine) StartOrReload(config string) error {
 	return e.StartTraced(config, nil)
 }
 
-// StartTraced starts a new instance or updates an existing one. A failed
-// replacement leaves the old gateway serving traffic. A utun must have only
-// one reader, so on a failed start it is reopened with the previous config.
+// Validate first, then close the running instance before starting another.
+// On a failed start, restore the previous profile and its ownership table.
 func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 	e.control.Lock()
 	defer e.control.Unlock()
 	if e.closed {
 		return net.ErrClosed
 	}
-	if e.socket == nil && e.write == nil {
+	if e.write == nil {
 		return e.fail(errors.New("missing LAN packet writer"))
 	}
 	old := e.active.Load()
@@ -296,11 +315,12 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 			}
 			old.routes.book = next.routes.book
 			old.platform.neighbors.publish(next.platform.neighbors.current.Load())
+			old.platform.peers.Store(next.platform.peers.Load())
 			old.config = config
 			return nil
 		}
 	}
-	if old != nil && e.socket != nil {
+	if old != nil {
 		e.active.Store(nil)
 		if err := old.close(); err != nil {
 			_ = next.close()
@@ -310,20 +330,13 @@ func (e *Engine) StartTraced(config string, book *api.RouteBook) error {
 	if err := next.start(); err != nil {
 		next.cancel()
 		err = fmt.Errorf("start sing-box: %w", err)
-		if old != nil && e.socket != nil {
+		if old != nil {
 			return e.restore(old, err)
 		}
 		return e.fail(err)
 	}
 	e.fault.Store(nil)
 	e.active.Store(next)
-	if old != nil && e.socket == nil {
-		if err := old.close(); err != nil {
-			// The new configuration is already live. Surface cleanup failures
-			// without telling the caller to roll back a successful update.
-			e.fail(fmt.Errorf("close previous gateway: %w", err))
-		}
-	}
 	return nil
 }
 
@@ -332,6 +345,7 @@ func (e *Engine) restore(previous *instance, cause error) error {
 	if err == nil {
 		old.routes.book = previous.routes.book
 		old.platform.neighbors.publish(previous.platform.neighbors.current.Load())
+		old.platform.peers.Store(previous.platform.peers.Load())
 		err = old.start()
 		if err == nil {
 			e.active.Store(old)
@@ -350,7 +364,7 @@ func (e *Engine) Input(packet []byte) error {
 		return ErrNotRunning
 	}
 	if current.platform.lan == nil {
-		return errors.New("the local tunnel reads packets directly from utun")
+		return errors.New("the shared IP stack is unavailable")
 	}
 	return current.platform.lan.inject(packet)
 }
@@ -412,9 +426,6 @@ func (e *Engine) Close() error {
 	var err error
 	if current := e.active.Swap(nil); current != nil {
 		err = current.close()
-	}
-	if e.socket != nil {
-		err = errors.Join(err, e.socket.close())
 	}
 	if err != nil {
 		return e.fail(err)

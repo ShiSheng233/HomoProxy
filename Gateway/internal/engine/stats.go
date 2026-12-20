@@ -22,18 +22,20 @@ import (
 // Snapshot counts routed payload, excluding Ethernet headers, DNS handled by
 // the core and retransmits. Failure counts cover the most recent 60 seconds.
 type Snapshot struct {
-	Running        bool         `json:"running"`
-	UploadBytes    int64        `json:"uploadBytes"`
-	DownloadBytes  int64        `json:"downloadBytes"`
-	TCPConnections int64        `json:"tcpConnections"`
-	UDPConnections int64        `json:"udpConnections"`
-	Devices        []Device     `json:"devices"`
-	Connections    []Connection `json:"connections"`
-	CurrentNode    string       `json:"currentNode"`
-	Groups         []Group      `json:"groups"`
-	LastError      string       `json:"lastError"`
-	DNSFailures    int64        `json:"dnsFailures"`
-	ProxyFailures  int64        `json:"proxyFailures"`
+	Running           bool                    `json:"running"`
+	UploadBytes       int64                   `json:"uploadBytes"`
+	DownloadBytes     int64                   `json:"downloadBytes"`
+	TCPConnections    int64                   `json:"tcpConnections"`
+	UDPConnections    int64                   `json:"udpConnections"`
+	Devices           []Device                `json:"devices"`
+	Connections       []Connection            `json:"connections"`
+	CurrentNode       string                  `json:"currentNode"`
+	Groups            []Group                 `json:"groups"`
+	LastError         string                  `json:"lastError"`
+	DNSFailures       int64                   `json:"dnsFailures"`
+	ProxyFailures     int64                   `json:"proxyFailures"`
+	TailscaleLoginURL string                  `json:"-"`
+	Tailscale         []*api.TailscaleNetwork `json:"-"`
 }
 
 type Device struct {
@@ -78,6 +80,7 @@ func (e *Engine) Snapshot() Snapshot {
 		return s
 	}
 	s.Running = true
+	s.Tailscale, s.TailscaleLoginURL = current.tailnets.snapshot(time.Now())
 	s.DNSFailures, s.ProxyFailures = current.diagnostics.counts(time.Now())
 	manager := current.core.Outbound()
 	s.CurrentNode = group.RealTag(manager.Default(), N.NetworkTCP)

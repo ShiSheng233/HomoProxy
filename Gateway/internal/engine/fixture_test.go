@@ -124,6 +124,11 @@ func (c *echoPacketConn) ReadFrom(payload []byte) (int, net.Addr, error) {
 	return n, c.peer, err
 }
 
+// The single-source fixture only exists in isolated compatibility tests.
+func NewPacketFlow(writer func([]byte) error) *Engine {
+	return &Engine{host: isolatedHost(), write: writer, local: true}
+}
+
 type fixture struct {
 	*Engine
 	client *stack.Stack

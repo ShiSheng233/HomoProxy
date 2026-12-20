@@ -54,8 +54,8 @@ func coexistenceConfig(t *testing.T, compiled string) string {
 	return string(data)
 }
 
-// Feed two independent sing-box instances the actual output of the profile
-// compiler. The only protocol registrations in this fixture are a local TUN
+// Send authenticated Mac and household traffic into one running core. The
+// only protocol registrations in this fixture are a local TUN
 // stack, memory-only echo outbounds and static DNS. No real resolver or NIC.
 func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 	const raw = `{
@@ -76,8 +76,8 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 	}
 	ip := netip.MustParseAddr
 	home := newFixture(t)
-	mac := newPacketFixture(t, NewPacketFlow, fixtureConfig)
-	for _, f := range []*fixture{home, mac} {
+	{
+		f := home
 		base := isolatedHost()
 		f.host.context = func(p *platform) context.Context {
 			ctx := base.context(p)
@@ -97,36 +97,32 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 			return control.InterfaceFromNetAddrs(n, []netip.Prefix{netip.MustParsePrefix("192.168.1.9/24")}), nil
 		}
 	}
-	in := profile.Input{DNS6: ip("fd00:1::53"), DynamicNeighbors: true,
+	in := profile.Input{Shared: true, DNS6: ip("fd00:1::53"), DynamicNeighbors: true,
 		Sources: map[string][]netip.Addr{clientA: {ip("192.168.1.10")}}}
-	apply := func(f *fixture, local bool) {
+	apply := func() {
 		t.Helper()
-		input := in
-		input.Local = local
-		config, book, err := profile.BuildTraced(cfg, raw, input)
+		config, book, err := profile.BuildTraced(cfg, raw, in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if local && len(book.Neighbors) != 0 {
-			t.Fatal("local profile contains household addresses")
+		if len(book.LocalSources) != 2 || book.LocalSources[0] != "172.19.0.1" || book.LocalSources[1] != "fdfe:dcba:9876::1" {
+			t.Fatal("local sources missing from the shared profile")
 		}
-		if err = f.StartTraced(coexistenceConfig(t, config), book); err != nil {
+		if err = home.StartTraced(coexistenceConfig(t, config), book); err != nil {
 			t.Fatal(err)
 		}
 	}
-	apply(mac, true)
-	apply(home, false)
+	apply()
 	worker := home.active.Load()
-	localWorker := mac.active.Load()
-	if worker == localWorker || localWorker.core.Router().NeedFindNeighbor() || !worker.core.Router().NeedFindNeighbor() {
-		t.Fatal("crossed engines")
+	if !worker.core.Router().NeedFindNeighbor() {
+		t.Fatal("household identities unavailable in shared mode")
 	}
 	payload := []byte("GET / HTTP/1.1\r\nHost: video.example\r\n\r\n")
-	verify := func(f *fixture, src, dst, tag, kind, owner string) net.Conn {
+	verify := func(src, dst, tag, kind, owner string) net.Conn {
 		t.Helper()
-		conn := f.dial(t, "tcp", src, dst, 80)
+		conn := home.dial(t, "tcp", src, dst, 80)
 		echo(t, conn, payload)
-		s := f.Snapshot()
+		s := home.Snapshot()
 		if len(s.Connections) == 0 {
 			t.Fatal("no recorded flow")
 		}
@@ -141,33 +137,46 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 		}
 		return conn
 	}
-	tv := verify(home, "192.168.1.10", "203.0.113.8", "two", "device", clientA)
-	laptop := verify(mac, "172.19.0.1", "203.0.113.8", "one", "exception", "local")
+	tv := verify("192.168.1.10", "203.0.113.8", "two", "device", clientA)
+	laptop := verify("172.19.0.1", "203.0.113.8", "one", "exception", "local")
+	laptop6 := verify("fdfe:dcba:9876::1", "2001:db8:2::8", "one", "exception", "local")
 	in.Sources[clientB] = []netip.Addr{ip("2001:db8:1::55")}
-	apply(home, false)
-	phone := verify(home, "2001:db8:1::55", "2001:db8:2::8", "two", "exception", clientB)
+	apply()
+	phone := verify("2001:db8:1::55", "2001:db8:2::8", "two", "exception", clientB)
 	cfg.Selections["media"] = "one"
-	apply(home, false)
-	apply(mac, true)
-	if home.active.Load() != worker || mac.active.Load() != localWorker {
+	apply()
+	if home.active.Load() != worker {
 		t.Fatal("live update replaced an engine")
 	}
-	verify(home, "192.168.1.10", "203.0.113.9", "one", "device", clientA)
-	for _, conn := range []net.Conn{tv, phone, laptop} {
+	verify("192.168.1.10", "203.0.113.9", "one", "device", clientA)
+	for _, conn := range []net.Conn{tv, phone, laptop, laptop6} {
 		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		echo(t, conn, []byte("still connected"))
 	}
-	if history := home.Snapshot().Connections; len(history) != 3 || history[2].Outbound != "two" ||
-		len(history[2].Trace.Hops) != 1 || history[2].Trace.Hops[0].Selected != "two" {
+	if history := home.Snapshot().Connections; len(history) != 5 || history[4].Outbound != "two" ||
+		len(history[4].Trace.Hops) != 1 || history[4].Trace.Hops[0].Selected != "two" {
 		t.Fatalf("historical group decision changed: %v", history)
 	}
-	if err := mac.Close(); err != nil {
+	// Switching to a file without a MAC rule removes the lookup table
+	// without removing the household's packet source from the daemon.
+	in.FileRouting = true
+	config, book, err := profile.BuildTraced(cfg, raw, in)
+	if err != nil || len(book.GetRules()) != 0 || len(book.GetNeighbors()) != 0 {
+		t.Fatalf("file routing acquired extra policies: %v", err)
+	}
+	if err := home.StartTraced(config, book); err != nil {
 		t.Fatal(err)
 	}
-	if err := tv.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	for _, src := range []string{"192.168.1.10", "172.19.0.1"} {
+		echo(t, home.dial(t, "tcp", src, "203.0.113.9", 80), payload)
+		flow := home.Snapshot().Connections[0]
+		if flow.Outbound != "one" || flow.Trace.GetRule().GetKind() != "default" {
+			t.Fatal("a disabled policy overrode the file")
+		}
 	}
-	echo(t, tv, []byte("local tunnel stopped"))
+	in.FileRouting = false
+	apply()
+	verify("172.19.0.1", "203.0.113.8", "one", "exception", "local")
 }

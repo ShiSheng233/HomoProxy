@@ -39,6 +39,17 @@ func (m *neighborMonitor) validate(book *api.RouteBook) (*neighborTable, error) 
 		}
 		return nil, nil
 	}
+	if len(m.prefixes) == 3 || m.macOnly() {
+		local := book.GetLocalSources()
+		pair := m.prefixes[len(m.prefixes)-2:]
+		if len(local) != 2 || local[0] != pair[0].Addr().String() || local[1] != pair[1].Addr().String() ||
+			!pair[0].Addr().Is4() || !pair[1].Addr().Is6() || pair[0].Bits() != 30 || pair[1].Bits() != 126 {
+			return nil, errors.New("invalid Mac source addresses")
+		}
+		if m.macOnly() && len(book.GetNeighbors()) != 0 {
+			return nil, errors.New("standalone tunnel cannot accept LAN devices")
+		}
+	}
 	// Enough for the LAN neighbor cache plus active DHCP leases.
 	if book == nil || len(book.Neighbors) > 16384 {
 		return nil, errors.New("missing or oversized gateway device table")
@@ -64,7 +75,10 @@ func (m *neighborMonitor) validSource(ip netip.Addr) bool {
 		return false
 	}
 	valid := false
-	for _, prefix := range m.prefixes {
+	for i, prefix := range m.prefixes {
+		if len(m.prefixes) == 3 && i > 0 && prefix.Contains(ip) {
+			return false
+		}
 		if ip == prefix.Addr() {
 			return false
 		}
@@ -89,10 +103,22 @@ func (t *neighborTable) extends(old *neighborTable) bool {
 	return true
 }
 
+func (m *neighborMonitor) macOnly() bool {
+	return len(m.prefixes) == 2 && m.prefixes[0].Bits() == 30 && m.prefixes[1].Bits() == 126
+}
+
 func (m *neighborMonitor) known(ip netip.Addr) bool {
 	table := m.current.Load()
 	if table == nil {
 		return false
+	}
+	// The daemon authenticates the Mac channel separately and rejects
+	// these reserved source addresses on the Ethernet path.
+	if len(m.prefixes) == 3 || m.macOnly() {
+		pair := m.prefixes[len(m.prefixes)-2:]
+		if ip == pair[0].Addr() || ip == pair[1].Addr() {
+			return true
+		}
 	}
 	_, ok := (*table)[ip]
 	return ok

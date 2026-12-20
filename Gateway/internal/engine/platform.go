@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
@@ -21,6 +22,8 @@ type platform struct {
 	lan       *memoryTun
 	monitor   *portMonitor
 	neighbors neighborMonitor
+	peers     atomic.Pointer[peerGrant]
+	publishes bool
 }
 
 func (p *platform) Initialize(manager adapter.NetworkManager) error {
@@ -44,9 +47,6 @@ func (p *platform) UnderAppStore() bool                      { return false }
 func (p *platform) OpenInterface(opts *tun.Options, _ option.TunPlatformOptions) (tun.Tun, error) {
 	if p.owner == nil {
 		return nil, errors.New("config validation cannot open a tunnel")
-	}
-	if p.owner.socket != nil {
-		return p.owner.socket.open(opts)
 	}
 	opts.Name = "homoproxy-lan"
 	if p.owner.local {

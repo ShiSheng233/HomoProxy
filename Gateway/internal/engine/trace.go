@@ -41,11 +41,18 @@ func isRulePointer(rule adapter.Rule) bool {
 }
 
 func (s *instance) setBook(book *api.RouteBook, previous *instance) error {
+	grant, err := s.platform.peerGrant(book)
+	if err != nil {
+		return err
+	}
 	table, err := s.platform.neighbors.validate(book)
 	if err != nil {
 		return err
 	}
-	if previous != nil && !table.extends(previous.platform.neighbors.current.Load()) {
+	// An entirely new router may no longer need MAC lookup (for example
+	// when resuming the original file rules). Its old reader is retired
+	// before Start. An in-place edit may only add to the live device map.
+	if previous != nil && (table != nil || previous == s) && !table.extends(previous.platform.neighbors.current.Load()) {
 		return errors.New("removing or reassigning a device address requires a new worker")
 	}
 	t := s.routes
@@ -61,6 +68,7 @@ func (s *instance) setBook(book *api.RouteBook, previous *instance) error {
 	}
 	t.mu.Lock()
 	t.book = frozen
+	s.platform.peers.Store(grant)
 	s.platform.neighbors.publish(table)
 	t.mu.Unlock()
 	return nil

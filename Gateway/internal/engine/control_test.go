@@ -25,9 +25,7 @@ func TestCheckWithoutStartingService(t *testing.T) {
 			t.Error("invalid sing-box options accepted")
 		}
 	}
-	if _, err := NewTunnel(-1); err == nil {
-		t.Error("accepted a missing file descriptor")
-	}
+
 }
 
 func TestReloadDoesNotLoseWorkingConfiguration(t *testing.T) {

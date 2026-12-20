@@ -12,9 +12,10 @@ export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 out="$PWD/.build"
 mkdir -p "$out"
 cd Gateway
-tags=with_gvisor,with_quic,with_utls
+# Retain the exit-node DNS service. The endpoint adapter separately denies
+# access to sing-box's own Taildrop inbox, independent of Tailscale's tag.
+tags=with_gvisor,with_quic,with_utls,with_wireguard,with_tailscale,ts_omit_taildrop,ts_omit_logtail,ts_omit_portmapper,ts_omit_ssh,ts_omit_debug,ts_omit_drive,ts_omit_relayserver,ts_omit_webclient,with_naive_outbound
 case "$1" in
-    tunnel) go build -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.10" -p 5 -mod=readonly -trimpath -tags "$tags" -buildmode=c-archive -o "$out/libhptunnel.a" ./tunnel ;;
     service) go build -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.10" -p 5 -mod=readonly -trimpath -tags "$tags" -o "$out/homoproxyd" ./cmd/homoproxyd ;;
     test) go test -p 5 -mod=readonly -tags "$tags" -count=1 -timeout=120s ./... ;;
     race) go test -p 5 -mod=readonly -race -tags "$tags" -count=1 -timeout=180s ./... ;;

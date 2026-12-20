@@ -83,7 +83,7 @@ func selectorDocument(raw string) (configObject, []configObject, bool) {
 			if _, ok := value.(configObject); !ok {
 				return nil, nil, false
 			}
-		case "inbounds", "outbounds":
+		case "inbounds", "outbounds", "endpoints", "http_clients":
 			if _, ok := value.([]any); !ok {
 				return nil, nil, false
 			}
@@ -92,11 +92,20 @@ func selectorDocument(raw string) (configObject, []configObject, bool) {
 		}
 	}
 	list, _ := root["outbounds"].([]any)
-	if len(list) == 0 || len(list) > 8192 {
+	endpoints, _ := root["endpoints"].([]any)
+	if len(list) == 0 || len(list)+len(endpoints) > 8192 {
 		return nil, nil, false
 	}
 	entries := make([]configObject, len(list))
-	names := make(map[string]bool, len(list))
+	names := make(map[string]bool, len(list)+len(endpoints))
+	for _, value := range endpoints {
+		item, _ := value.(configObject)
+		name, _ := item["tag"].(string)
+		if strings.TrimSpace(name) == "" || names[name] || (item["type"] != "tailscale" && item["type"] != "wireguard") {
+			return nil, nil, false
+		}
+		names[name] = true
+	}
 	for i, value := range list {
 		item, _ := value.(configObject)
 		name, _ := item["tag"].(string)

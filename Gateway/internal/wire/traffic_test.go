@@ -9,6 +9,13 @@ import (
 	pb "dev.shisheng.homoproxy/gateway/api/control"
 	"dev.shisheng.homoproxy/gateway/internal/engine"
 	"dev.shisheng.homoproxy/gateway/internal/profile"
+	"github.com/miekg/dns"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/dns/transport/hosts"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
+	boxrule "github.com/sagernet/sing-box/route/rule"
+	boxjson "github.com/sagernet/sing/common/json"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -58,10 +65,11 @@ func TestSwiftControlContract(t *testing.T) {
 		len(cmd.LanIpv6) != 2 || cmd.LanIpv6[0] != "2001:db8:87::/64" || cmd.LanIpv6[1] != "fd00:abcd::53/128" {
 		t.Fatal("request mismatch")
 	}
-	_, book, err := profile.BuildTraced(conf, change.SingBox, profile.Input{Shared: true})
+	compiled, book, err := profile.BuildTraced(conf, change.SingBox, profile.Input{Shared: true})
 	if err != nil || len(book.GetRules()) != 3 || book.Rules[2].GetMac() != "local" || len(book.GetLocalSources()) != 2 {
 		t.Fatalf("unexpected source map %v", err)
 	}
+	checkSwiftHosts(t, compiled)
 	traffic := wireFixture()
 	traffic.Connections[0].Trace = &api.RouteTrace{Rule: book.Rules[2], Index: 3, FinalType: "direct", Hops: []*api.RouteHop{
 		{Tag: "家庭", Type: "selector", Reason: "manual", Selected: "影音"},
@@ -78,4 +86,51 @@ func TestSwiftControlContract(t *testing.T) {
 		LinkEpoch: "ethernet-epoch", DesiredRunning: true, Traffic: traffic, Devices: []*pb.Device{{Ipv6: []string{"fd00::1234"}}}})
 	put("local.pb", &pb.LocalSettings{LanIpv6: cmd.LanIpv6, Ticket: make([]byte, 32)})
 	put("reply.pb", &api.TunnelReply{Ok: true})
+}
+
+func checkSwiftHosts(t *testing.T, compiled string) {
+	t.Helper()
+	ctx := include.Context(t.Context())
+	opt, err := boxjson.UnmarshalExtendedContext[option.Options](ctx, []byte(compiled))
+	if err != nil || opt.DNS == nil || opt.DNS.Final != "upstream" || len(opt.DNS.Rules) != 1 {
+		t.Fatalf("invalid DNS defaults or routing in Swift profile: %v", err)
+	}
+	rule, err := boxrule.NewDNSRule(ctx, nil, opt.DNS.Rules[0], true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, ok := rule.Action().(*boxrule.RuleActionDNSRoute)
+	if !ok || action.Server != "hosts" {
+		t.Fatal("mapped names must route to the Hosts server")
+	}
+	for domain, want := range map[string]bool{
+		"Printer.home.arpa": true, "nas.home.arpa": true,
+		"other.home.arpa": false, "sub.printer.home.arpa": false,
+	} {
+		if rule.Match(&adapter.InboundContext{Domain: domain}) != want {
+			t.Errorf("unexpected Hosts routing for %s", domain)
+		}
+	}
+	for _, server := range opt.DNS.Servers {
+		if server.Tag != action.Server {
+			continue
+		}
+		options, ok := server.Options.(*option.HostsDNSServerOptions)
+		if !ok || len(options.Path) != 1 || options.Path[0] != "/dev/null" {
+			t.Fatal("expected isolated inline Hosts transport")
+		}
+		transport, err := hosts.NewTransport(ctx, nil, server.Tag, *options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := transport.Exchange(ctx, new(dns.Msg).SetQuestion("printer.home.arpa.", dns.TypeA))
+		if err != nil || len(answer.Answer) != 1 {
+			t.Fatalf("missing Hosts answer: %v", err)
+		}
+		if record, ok := answer.Answer[0].(*dns.A); !ok || record.A.String() != "192.168.87.22" {
+			t.Fatal("wrong address for Swift Hosts mapping")
+		}
+		return
+	}
+	t.Fatal("missing Hosts transport")
 }

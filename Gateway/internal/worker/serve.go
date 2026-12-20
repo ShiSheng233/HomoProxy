@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	pb "dev.shisheng.homoproxy/gateway/api/control"
 	"dev.shisheng.homoproxy/gateway/internal/engine"
 	"dev.shisheng.homoproxy/gateway/internal/wire"
 	"google.golang.org/protobuf/proto"
@@ -70,6 +72,7 @@ type packetEngine interface {
 	StartOrReload(string) error
 	Input([]byte) error
 	Snapshot() engine.Snapshot
+	TestLatency(context.Context, *pb.LatencyRequest) (*pb.LatencyReply, error)
 	Close() error
 }
 
@@ -104,6 +107,8 @@ func unexpected(err error) error {
 
 func commands(c net.Conn, core packetEngine, validate func(string) error, dropped *atomic.Bool) error {
 	greeted := false
+	var probes latencyJob
+	defer probes.stop()
 	for {
 		op, body, err := readBounded(c, requestLimit)
 		if err != nil {
@@ -115,9 +120,18 @@ func commands(c net.Conn, core packetEngine, validate func(string) error, droppe
 		}
 		var reply []byte
 		code := success
+		if op == reload || op == reloadTraced {
+			probes.stop()
+		}
 		switch {
 		case op == hello && !greeted && len(body) == 0:
 			greeted = true
+		case op == startLatency:
+			code = probes.start(core, body)
+		case op == readLatency:
+			reply, code = probes.read()
+		case op == cancelLatency:
+			probes.stop()
 		case op == check || op == reload:
 			apply := validate
 			if op == reload {

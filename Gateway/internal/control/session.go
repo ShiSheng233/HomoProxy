@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/netip"
@@ -31,6 +32,7 @@ type process interface {
 	StartTraced(string, *api.RouteBook) error
 	Input([]byte) error
 	Snapshot() *api.Traffic
+	TestLatency(context.Context, *pb.LatencyRequest) (*pb.LatencyReply, error)
 	Close() error
 	Done() <-chan struct{}
 }

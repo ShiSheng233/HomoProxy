@@ -74,7 +74,7 @@ func (x Action_Operation) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Action_Operation.Descriptor instead.
 func (Action_Operation) EnumDescriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{2, 0}
+	return file_control_proto_rawDescGZIP(), []int{5, 0}
 }
 
 type Empty struct {
@@ -113,6 +113,178 @@ func (*Empty) Descriptor() ([]byte, []int) {
 	return file_control_proto_rawDescGZIP(), []int{0}
 }
 
+type LatencyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tags          []string               `protobuf:"bytes,1,rep,name=tags,proto3" json:"tags,omitempty"`                             // Empty selects all visible outbounds and endpoints.
+	Url           string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`                               // Empty uses https://www.gstatic.com/generate_204.
+	TimeoutMs     uint32                 `protobuf:"varint,3,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"` // Per node, zero uses 5000.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LatencyRequest) Reset() {
+	*x = LatencyRequest{}
+	mi := &file_control_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LatencyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LatencyRequest) ProtoMessage() {}
+
+func (x *LatencyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LatencyRequest.ProtoReflect.Descriptor instead.
+func (*LatencyRequest) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LatencyRequest) GetTags() []string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
+}
+
+func (x *LatencyRequest) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *LatencyRequest) GetTimeoutMs() uint32 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+type LatencyResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tag           string                 `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
+	DelayMs       uint32                 `protobuf:"varint,2,opt,name=delay_ms,json=delayMs,proto3" json:"delay_ms,omitempty"`    // Zero indicates failure.
+	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`                        // Fixed diagnostic only, never a dial error.
+	TestedAt      int64                  `protobuf:"varint,4,opt,name=tested_at,json=testedAt,proto3" json:"tested_at,omitempty"` // Unix seconds.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LatencyResult) Reset() {
+	*x = LatencyResult{}
+	mi := &file_control_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LatencyResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LatencyResult) ProtoMessage() {}
+
+func (x *LatencyResult) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LatencyResult.ProtoReflect.Descriptor instead.
+func (*LatencyResult) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *LatencyResult) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *LatencyResult) GetDelayMs() uint32 {
+	if x != nil {
+		return x.DelayMs
+	}
+	return 0
+}
+
+func (x *LatencyResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *LatencyResult) GetTestedAt() int64 {
+	if x != nil {
+		return x.TestedAt
+	}
+	return 0
+}
+
+type LatencyReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Results       []*LatencyResult       `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LatencyReply) Reset() {
+	*x = LatencyReply{}
+	mi := &file_control_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LatencyReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LatencyReply) ProtoMessage() {}
+
+func (x *LatencyReply) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LatencyReply.ProtoReflect.Descriptor instead.
+func (*LatencyReply) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *LatencyReply) GetResults() []*LatencyResult {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
 type Change struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Revision            int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
@@ -129,7 +301,7 @@ type Change struct {
 
 func (x *Change) Reset() {
 	*x = Change{}
-	mi := &file_control_proto_msgTypes[1]
+	mi := &file_control_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -141,7 +313,7 @@ func (x *Change) String() string {
 func (*Change) ProtoMessage() {}
 
 func (x *Change) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[1]
+	mi := &file_control_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -154,7 +326,7 @@ func (x *Change) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Change.ProtoReflect.Descriptor instead.
 func (*Change) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{1}
+	return file_control_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Change) GetRevision() int64 {
@@ -210,7 +382,7 @@ type Action struct {
 
 func (x *Action) Reset() {
 	*x = Action{}
-	mi := &file_control_proto_msgTypes[2]
+	mi := &file_control_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -222,7 +394,7 @@ func (x *Action) String() string {
 func (*Action) ProtoMessage() {}
 
 func (x *Action) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[2]
+	mi := &file_control_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -235,7 +407,7 @@ func (x *Action) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Action.ProtoReflect.Descriptor instead.
 func (*Action) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{2}
+	return file_control_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Action) GetRevision() int64 {
@@ -272,7 +444,7 @@ type LocalSettings struct {
 
 func (x *LocalSettings) Reset() {
 	*x = LocalSettings{}
-	mi := &file_control_proto_msgTypes[3]
+	mi := &file_control_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -284,7 +456,7 @@ func (x *LocalSettings) String() string {
 func (*LocalSettings) ProtoMessage() {}
 
 func (x *LocalSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[3]
+	mi := &file_control_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -297,7 +469,7 @@ func (x *LocalSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalSettings.ProtoReflect.Descriptor instead.
 func (*LocalSettings) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{3}
+	return file_control_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *LocalSettings) GetConfig() string {
@@ -357,7 +529,7 @@ type Settings struct {
 
 func (x *Settings) Reset() {
 	*x = Settings{}
-	mi := &file_control_proto_msgTypes[4]
+	mi := &file_control_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -369,7 +541,7 @@ func (x *Settings) String() string {
 func (*Settings) ProtoMessage() {}
 
 func (x *Settings) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[4]
+	mi := &file_control_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -382,7 +554,7 @@ func (x *Settings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Settings.ProtoReflect.Descriptor instead.
 func (*Settings) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{4}
+	return file_control_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Settings) GetPort() string {
@@ -496,7 +668,7 @@ type Policy struct {
 
 func (x *Policy) Reset() {
 	*x = Policy{}
-	mi := &file_control_proto_msgTypes[5]
+	mi := &file_control_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -508,7 +680,7 @@ func (x *Policy) String() string {
 func (*Policy) ProtoMessage() {}
 
 func (x *Policy) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[5]
+	mi := &file_control_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -521,7 +693,7 @@ func (x *Policy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Policy.ProtoReflect.Descriptor instead.
 func (*Policy) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{5}
+	return file_control_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Policy) GetAlias() string {
@@ -571,7 +743,7 @@ type Rule struct {
 
 func (x *Rule) Reset() {
 	*x = Rule{}
-	mi := &file_control_proto_msgTypes[6]
+	mi := &file_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -583,7 +755,7 @@ func (x *Rule) String() string {
 func (*Rule) ProtoMessage() {}
 
 func (x *Rule) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[6]
+	mi := &file_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -596,7 +768,7 @@ func (x *Rule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rule.ProtoReflect.Descriptor instead.
 func (*Rule) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{6}
+	return file_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Rule) GetMac() string {
@@ -657,7 +829,7 @@ type Status struct {
 
 func (x *Status) Reset() {
 	*x = Status{}
-	mi := &file_control_proto_msgTypes[7]
+	mi := &file_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -669,7 +841,7 @@ func (x *Status) String() string {
 func (*Status) ProtoMessage() {}
 
 func (x *Status) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[7]
+	mi := &file_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -682,7 +854,7 @@ func (x *Status) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Status.ProtoReflect.Descriptor instead.
 func (*Status) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{7}
+	return file_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Status) GetRevision() int64 {
@@ -850,7 +1022,7 @@ type Device struct {
 
 func (x *Device) Reset() {
 	*x = Device{}
-	mi := &file_control_proto_msgTypes[8]
+	mi := &file_control_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -862,7 +1034,7 @@ func (x *Device) String() string {
 func (*Device) ProtoMessage() {}
 
 func (x *Device) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[8]
+	mi := &file_control_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -875,7 +1047,7 @@ func (x *Device) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Device.ProtoReflect.Descriptor instead.
 func (*Device) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{8}
+	return file_control_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Device) GetMac() string {
@@ -960,7 +1132,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_control_proto_msgTypes[9]
+	mi := &file_control_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -972,7 +1144,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[9]
+	mi := &file_control_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -985,7 +1157,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{9}
+	return file_control_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Event) GetTime() int64 {
@@ -1029,7 +1201,7 @@ type Port struct {
 
 func (x *Port) Reset() {
 	*x = Port{}
-	mi := &file_control_proto_msgTypes[10]
+	mi := &file_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1041,7 +1213,7 @@ func (x *Port) String() string {
 func (*Port) ProtoMessage() {}
 
 func (x *Port) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[10]
+	mi := &file_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1054,7 +1226,7 @@ func (x *Port) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Port.ProtoReflect.Descriptor instead.
 func (*Port) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{10}
+	return file_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Port) GetName() string {
@@ -1098,7 +1270,19 @@ const file_control_proto_rawDesc = "" +
 	"\n" +
 	"\rcontrol.proto\x12\ahome.v1\x1a\n" +
 	"home.proto\"\a\n" +
-	"\x05Empty\"\xe0\x01\n" +
+	"\x05Empty\"U\n" +
+	"\x0eLatencyRequest\x12\x12\n" +
+	"\x04tags\x18\x01 \x03(\tR\x04tags\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\x12\x1d\n" +
+	"\n" +
+	"timeout_ms\x18\x03 \x01(\rR\ttimeoutMs\"o\n" +
+	"\rLatencyResult\x12\x10\n" +
+	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x19\n" +
+	"\bdelay_ms\x18\x02 \x01(\rR\adelayMs\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x12\x1b\n" +
+	"\ttested_at\x18\x04 \x01(\x03R\btestedAt\"@\n" +
+	"\fLatencyReply\x120\n" +
+	"\aresults\x18\x01 \x03(\v2\x16.home.v1.LatencyResultR\aresults\"\xe0\x01\n" +
 	"\x06Change\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12)\n" +
 	"\x06config\x18\x02 \x01(\v2\x11.home.v1.SettingsR\x06config\x12\x19\n" +
@@ -1211,12 +1395,13 @@ const file_control_proto_rawDesc = "" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04ipv4\x18\x04 \x03(\tR\x04ipv4\x12\x0e\n" +
-	"\x02up\x18\x05 \x01(\bR\x02up2\xf2\x01\n" +
+	"\x02up\x18\x05 \x01(\bR\x02up2\xb1\x02\n" +
 	"\aGateway\x12*\n" +
 	"\aInspect\x12\x0e.home.v1.Empty\x1a\x0f.home.v1.Status\x12*\n" +
 	"\x05Watch\x12\x0e.home.v1.Empty\x1a\x0f.home.v1.Status0\x01\x12)\n" +
 	"\x05Apply\x12\x0f.home.v1.Change\x1a\x0f.home.v1.Status\x12,\n" +
-	"\bSetState\x12\x0f.home.v1.Action\x1a\x0f.home.v1.Status\x126\n" +
+	"\bSetState\x12\x0f.home.v1.Action\x1a\x0f.home.v1.Status\x12=\n" +
+	"\vTestLatency\x12\x17.home.v1.LatencyRequest\x1a\x15.home.v1.LatencyReply\x126\n" +
 	"\fLocalProfile\x12\x0e.home.v1.Empty\x1a\x16.home.v1.LocalSettingsB2Z*dev.shisheng.homoproxy/gateway/api/control\xba\x02\x03HP_b\x06proto3"
 
 var (
@@ -1232,52 +1417,58 @@ func file_control_proto_rawDescGZIP() []byte {
 }
 
 var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_control_proto_goTypes = []any{
-	(Action_Operation)(0), // 0: home.v1.Action.Operation
-	(*Empty)(nil),         // 1: home.v1.Empty
-	(*Change)(nil),        // 2: home.v1.Change
-	(*Action)(nil),        // 3: home.v1.Action
-	(*LocalSettings)(nil), // 4: home.v1.LocalSettings
-	(*Settings)(nil),      // 5: home.v1.Settings
-	(*Policy)(nil),        // 6: home.v1.Policy
-	(*Rule)(nil),          // 7: home.v1.Rule
-	(*Status)(nil),        // 8: home.v1.Status
-	(*Device)(nil),        // 9: home.v1.Device
-	(*Event)(nil),         // 10: home.v1.Event
-	(*Port)(nil),          // 11: home.v1.Port
-	nil,                   // 12: home.v1.Settings.DevicesEntry
-	nil,                   // 13: home.v1.Settings.SelectionsEntry
-	(*api.Traffic)(nil),   // 14: home.v1.Traffic
+	(Action_Operation)(0),  // 0: home.v1.Action.Operation
+	(*Empty)(nil),          // 1: home.v1.Empty
+	(*LatencyRequest)(nil), // 2: home.v1.LatencyRequest
+	(*LatencyResult)(nil),  // 3: home.v1.LatencyResult
+	(*LatencyReply)(nil),   // 4: home.v1.LatencyReply
+	(*Change)(nil),         // 5: home.v1.Change
+	(*Action)(nil),         // 6: home.v1.Action
+	(*LocalSettings)(nil),  // 7: home.v1.LocalSettings
+	(*Settings)(nil),       // 8: home.v1.Settings
+	(*Policy)(nil),         // 9: home.v1.Policy
+	(*Rule)(nil),           // 10: home.v1.Rule
+	(*Status)(nil),         // 11: home.v1.Status
+	(*Device)(nil),         // 12: home.v1.Device
+	(*Event)(nil),          // 13: home.v1.Event
+	(*Port)(nil),           // 14: home.v1.Port
+	nil,                    // 15: home.v1.Settings.DevicesEntry
+	nil,                    // 16: home.v1.Settings.SelectionsEntry
+	(*api.Traffic)(nil),    // 17: home.v1.Traffic
 }
 var file_control_proto_depIdxs = []int32{
-	5,  // 0: home.v1.Change.config:type_name -> home.v1.Settings
-	0,  // 1: home.v1.Action.operation:type_name -> home.v1.Action.Operation
-	12, // 2: home.v1.Settings.devices:type_name -> home.v1.Settings.DevicesEntry
-	7,  // 3: home.v1.Settings.rules:type_name -> home.v1.Rule
-	13, // 4: home.v1.Settings.selections:type_name -> home.v1.Settings.SelectionsEntry
-	9,  // 5: home.v1.Status.devices:type_name -> home.v1.Device
-	10, // 6: home.v1.Status.events:type_name -> home.v1.Event
-	11, // 7: home.v1.Status.ports:type_name -> home.v1.Port
-	14, // 8: home.v1.Status.traffic:type_name -> home.v1.Traffic
-	5,  // 9: home.v1.Status.config:type_name -> home.v1.Settings
-	14, // 10: home.v1.Status.local_traffic:type_name -> home.v1.Traffic
-	6,  // 11: home.v1.Settings.DevicesEntry.value:type_name -> home.v1.Policy
-	1,  // 12: home.v1.Gateway.Inspect:input_type -> home.v1.Empty
-	1,  // 13: home.v1.Gateway.Watch:input_type -> home.v1.Empty
-	2,  // 14: home.v1.Gateway.Apply:input_type -> home.v1.Change
-	3,  // 15: home.v1.Gateway.SetState:input_type -> home.v1.Action
-	1,  // 16: home.v1.Gateway.LocalProfile:input_type -> home.v1.Empty
-	8,  // 17: home.v1.Gateway.Inspect:output_type -> home.v1.Status
-	8,  // 18: home.v1.Gateway.Watch:output_type -> home.v1.Status
-	8,  // 19: home.v1.Gateway.Apply:output_type -> home.v1.Status
-	8,  // 20: home.v1.Gateway.SetState:output_type -> home.v1.Status
-	4,  // 21: home.v1.Gateway.LocalProfile:output_type -> home.v1.LocalSettings
-	17, // [17:22] is the sub-list for method output_type
-	12, // [12:17] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	3,  // 0: home.v1.LatencyReply.results:type_name -> home.v1.LatencyResult
+	8,  // 1: home.v1.Change.config:type_name -> home.v1.Settings
+	0,  // 2: home.v1.Action.operation:type_name -> home.v1.Action.Operation
+	15, // 3: home.v1.Settings.devices:type_name -> home.v1.Settings.DevicesEntry
+	10, // 4: home.v1.Settings.rules:type_name -> home.v1.Rule
+	16, // 5: home.v1.Settings.selections:type_name -> home.v1.Settings.SelectionsEntry
+	12, // 6: home.v1.Status.devices:type_name -> home.v1.Device
+	13, // 7: home.v1.Status.events:type_name -> home.v1.Event
+	14, // 8: home.v1.Status.ports:type_name -> home.v1.Port
+	17, // 9: home.v1.Status.traffic:type_name -> home.v1.Traffic
+	8,  // 10: home.v1.Status.config:type_name -> home.v1.Settings
+	17, // 11: home.v1.Status.local_traffic:type_name -> home.v1.Traffic
+	9,  // 12: home.v1.Settings.DevicesEntry.value:type_name -> home.v1.Policy
+	1,  // 13: home.v1.Gateway.Inspect:input_type -> home.v1.Empty
+	1,  // 14: home.v1.Gateway.Watch:input_type -> home.v1.Empty
+	5,  // 15: home.v1.Gateway.Apply:input_type -> home.v1.Change
+	6,  // 16: home.v1.Gateway.SetState:input_type -> home.v1.Action
+	2,  // 17: home.v1.Gateway.TestLatency:input_type -> home.v1.LatencyRequest
+	1,  // 18: home.v1.Gateway.LocalProfile:input_type -> home.v1.Empty
+	11, // 19: home.v1.Gateway.Inspect:output_type -> home.v1.Status
+	11, // 20: home.v1.Gateway.Watch:output_type -> home.v1.Status
+	11, // 21: home.v1.Gateway.Apply:output_type -> home.v1.Status
+	11, // 22: home.v1.Gateway.SetState:output_type -> home.v1.Status
+	4,  // 23: home.v1.Gateway.TestLatency:output_type -> home.v1.LatencyReply
+	7,  // 24: home.v1.Gateway.LocalProfile:output_type -> home.v1.LocalSettings
+	19, // [19:25] is the sub-list for method output_type
+	13, // [13:19] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -1291,7 +1482,7 @@ func file_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

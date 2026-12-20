@@ -108,7 +108,7 @@ func TestBoundedHistoryAndIdempotentClose(t *testing.T) {
 		Destination: M.SocksaddrFrom(netip.MustParseAddr("203.0.113.1"), 443),
 		Domain:      "unit.test", Network: "tcp",
 	}
-	out := &echoOutbound{outbound.NewAdapter("echo", "test", []string{"tcp"}, nil)}
+	out := &echoOutbound{Adapter: outbound.NewAdapter("echo", "test", []string{"tcp"}, nil)}
 	for i := 0; i < recentLimit+17; i++ {
 		r := a.begin(m, out, nil)
 		r.upload(1)

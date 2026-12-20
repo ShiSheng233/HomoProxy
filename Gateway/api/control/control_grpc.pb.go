@@ -23,6 +23,7 @@ const (
 	Gateway_Watch_FullMethodName        = "/home.v1.Gateway/Watch"
 	Gateway_Apply_FullMethodName        = "/home.v1.Gateway/Apply"
 	Gateway_SetState_FullMethodName     = "/home.v1.Gateway/SetState"
+	Gateway_TestLatency_FullMethodName  = "/home.v1.Gateway/TestLatency"
 	Gateway_LocalProfile_FullMethodName = "/home.v1.Gateway/LocalProfile"
 )
 
@@ -36,6 +37,7 @@ type GatewayClient interface {
 	Watch(ctx context.Context, in *Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Status], error)
 	Apply(ctx context.Context, in *Change, opts ...grpc.CallOption) (*Status, error)
 	SetState(ctx context.Context, in *Action, opts ...grpc.CallOption) (*Status, error)
+	TestLatency(ctx context.Context, in *LatencyRequest, opts ...grpc.CallOption) (*LatencyReply, error)
 	LocalProfile(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*LocalSettings, error)
 }
 
@@ -96,6 +98,16 @@ func (c *gatewayClient) SetState(ctx context.Context, in *Action, opts ...grpc.C
 	return out, nil
 }
 
+func (c *gatewayClient) TestLatency(ctx context.Context, in *LatencyRequest, opts ...grpc.CallOption) (*LatencyReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LatencyReply)
+	err := c.cc.Invoke(ctx, Gateway_TestLatency_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *gatewayClient) LocalProfile(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*LocalSettings, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(LocalSettings)
@@ -116,6 +128,7 @@ type GatewayServer interface {
 	Watch(*Empty, grpc.ServerStreamingServer[Status]) error
 	Apply(context.Context, *Change) (*Status, error)
 	SetState(context.Context, *Action) (*Status, error)
+	TestLatency(context.Context, *LatencyRequest) (*LatencyReply, error)
 	LocalProfile(context.Context, *Empty) (*LocalSettings, error)
 	mustEmbedUnimplementedGatewayServer()
 }
@@ -138,6 +151,9 @@ func (UnimplementedGatewayServer) Apply(context.Context, *Change) (*Status, erro
 }
 func (UnimplementedGatewayServer) SetState(context.Context, *Action) (*Status, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetState not implemented")
+}
+func (UnimplementedGatewayServer) TestLatency(context.Context, *LatencyRequest) (*LatencyReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestLatency not implemented")
 }
 func (UnimplementedGatewayServer) LocalProfile(context.Context, *Empty) (*LocalSettings, error) {
 	return nil, status.Error(codes.Unimplemented, "method LocalProfile not implemented")
@@ -228,6 +244,24 @@ func _Gateway_SetState_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Gateway_TestLatency_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LatencyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServer).TestLatency(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Gateway_TestLatency_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServer).TestLatency(ctx, req.(*LatencyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Gateway_LocalProfile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(Empty)
 	if err := dec(in); err != nil {
@@ -264,6 +298,10 @@ var Gateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetState",
 			Handler:    _Gateway_SetState_Handler,
+		},
+		{
+			MethodName: "TestLatency",
+			Handler:    _Gateway_TestLatency_Handler,
 		},
 		{
 			MethodName: "LocalProfile",

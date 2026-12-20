@@ -23,6 +23,9 @@ const (
 	reload
 	snapshot
 	reloadTraced
+	startLatency
+	readLatency
+	cancelLatency
 )
 
 const (
@@ -68,6 +71,8 @@ func readMessage(r io.Reader, limit uint32) (byte, []byte, error) {
 
 func requestLimit(op byte) uint32 {
 	switch op {
+	case startLatency:
+		return maxSnapshot
 	case check, reload:
 		return maxConfig
 	case reloadTraced:

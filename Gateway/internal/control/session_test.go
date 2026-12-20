@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -205,6 +206,9 @@ func (p *sessProcess) Snapshot() *api.Traffic {
 	default:
 		return &api.Traffic{Running: true}
 	}
+}
+func (p *sessProcess) TestLatency(context.Context, *pb.LatencyRequest) (*pb.LatencyReply, error) {
+	return nil, errors.New("unexpected latency request")
 }
 func (p *sessProcess) Done() <-chan struct{} { return p.done }
 func (p *sessProcess) die()                  { p.closed.Do(func() { close(p.done) }) }

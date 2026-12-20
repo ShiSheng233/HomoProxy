@@ -36,6 +36,7 @@ type Process struct {
 	control   net.Conn
 	packets   *packetPipe
 	requestMu sync.Mutex
+	latencyMu sync.Mutex
 	running   atomic.Bool
 	dropped   atomic.Bool
 
@@ -201,11 +202,6 @@ func (p *Process) request(op byte, config string, book *api.RouteBook, timeout t
 	if len(config) > maxConfig {
 		return nil, ErrTooLarge
 	}
-	p.requestMu.Lock()
-	defer p.requestMu.Unlock()
-	if err := p.terminal(); err != nil {
-		return nil, err
-	}
 	var data []byte
 	var err error
 	if op == reloadTraced {
@@ -216,16 +212,25 @@ func (p *Process) request(op byte, config string, book *api.RouteBook, timeout t
 	} else {
 		data = []byte(config)
 	}
-	err = p.control.SetDeadline(time.Now().Add(timeout))
+	return p.exchange(op, data, timeout)
+}
+
+func (p *Process) exchange(op byte, data []byte, timeout time.Duration) ([]byte, error) {
+	defer clear(data)
+	p.requestMu.Lock()
+	defer p.requestMu.Unlock()
+	if err := p.terminal(); err != nil {
+		return nil, err
+	}
+	err := p.control.SetDeadline(time.Now().Add(timeout))
 	if err == nil {
 		err = writeMessage(p.control, op, data)
 	}
-	clear(data)
 	var code byte
 	var reply []byte
 	if err == nil {
 		var limit uint32
-		if op == snapshot {
+		if op == snapshot || op == readLatency {
 			limit = maxSnapshot
 		}
 		code, reply, err = readMessage(p.control, limit)
@@ -240,6 +245,8 @@ func (p *Process) request(op byte, config string, book *api.RouteBook, timeout t
 			p.running.Store(true)
 		}
 		return reply, nil
+	case code == rejected && (op == startLatency || op == readLatency) && len(reply) == 0:
+		return nil, engine.ErrNotRunning
 	case code == rejected && (op == check || op == reload || op == reloadTraced) && len(reply) == 0:
 		return nil, ErrConfig
 	case code == tooLarge && (op == snapshot || op == reloadTraced) && len(reply) == 0:

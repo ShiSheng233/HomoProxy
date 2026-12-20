@@ -72,6 +72,19 @@ internal enum HP_Gateway: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "TestLatency" metadata.
+        internal enum TestLatency: Sendable {
+            /// Request type for "TestLatency".
+            internal typealias Input = HP_LatencyRequest
+            /// Response type for "TestLatency".
+            internal typealias Output = HP_LatencyReply
+            /// Descriptor for "TestLatency".
+            internal static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "home.v1.Gateway"),
+                method: "TestLatency",
+                type: .unary
+            )
+        }
         /// Namespace for "LocalProfile" metadata.
         internal enum LocalProfile: Sendable {
             /// Request type for "LocalProfile".
@@ -91,6 +104,7 @@ internal enum HP_Gateway: Sendable {
             Watch.descriptor,
             Apply.descriptor,
             SetState.descriptor,
+            TestLatency.descriptor,
             LocalProfile.descriptor
         ]
     }
@@ -189,6 +203,25 @@ extension HP_Gateway {
             deserializer: some GRPCCore.MessageDeserializer<HP_Status>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<HP_Status>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "TestLatency" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `HP_LatencyRequest` message.
+        ///   - serializer: A serializer for `HP_LatencyRequest` messages.
+        ///   - deserializer: A deserializer for `HP_LatencyReply` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func testLatency<Result>(
+            request: GRPCCore.ClientRequest<HP_LatencyRequest>,
+            serializer: some GRPCCore.MessageSerializer<HP_LatencyRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<HP_LatencyReply>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<HP_LatencyReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "LocalProfile" method.
@@ -349,6 +382,36 @@ extension HP_Gateway {
             )
         }
 
+        /// Call the "TestLatency" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `HP_LatencyRequest` message.
+        ///   - serializer: A serializer for `HP_LatencyRequest` messages.
+        ///   - deserializer: A deserializer for `HP_LatencyReply` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        internal func testLatency<Result>(
+            request: GRPCCore.ClientRequest<HP_LatencyRequest>,
+            serializer: some GRPCCore.MessageSerializer<HP_LatencyRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<HP_LatencyReply>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<HP_LatencyReply>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: HP_Gateway.Method.TestLatency.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
         /// Call the "LocalProfile" method.
         ///
         /// - Parameters:
@@ -477,6 +540,31 @@ extension HP_Gateway.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<HP_Action>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<HP_Status>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "TestLatency" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `HP_LatencyRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    internal func testLatency<Result>(
+        request: GRPCCore.ClientRequest<HP_LatencyRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<HP_LatencyReply>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.testLatency(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<HP_LatencyRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<HP_LatencyReply>(),
             options: options,
             onResponse: handleResponse
         )
@@ -619,6 +707,35 @@ extension HP_Gateway.ClientProtocol {
             metadata: metadata
         )
         return try await self.setState(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "TestLatency" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    internal func testLatency<Result>(
+        _ message: HP_LatencyRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<HP_LatencyReply>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<HP_LatencyRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.testLatency(
             request: request,
             options: options,
             onResponse: handleResponse

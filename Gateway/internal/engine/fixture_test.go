@@ -60,7 +60,7 @@ func isolatedHost() host {
 			// Use valid profile syntax for the selector comparison. The real
 			// direct dialer is never registered in this test environment.
 			outbound.Register(out, "direct", func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
-				return &echoOutbound{outbound.NewAdapter("echo", tag, []string{N.NetworkTCP, N.NetworkUDP}, nil)}, nil
+				return &echoOutbound{Adapter: outbound.NewAdapter("echo", tag, []string{N.NetworkTCP, N.NetworkUDP}, nil)}, nil
 			})
 			resolvers := dns.NewTransportRegistry()
 			hosts.RegisterTransport(resolvers)
@@ -76,9 +76,15 @@ func isolatedHost() host {
 	}
 }
 
-type echoOutbound struct{ outbound.Adapter }
+type echoOutbound struct {
+	outbound.Adapter
+	dial func(context.Context, M.Socksaddr) (net.Conn, error)
+}
 
-func (*echoOutbound) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+func (o *echoOutbound) DialContext(ctx context.Context, _ string, addr M.Socksaddr) (net.Conn, error) {
+	if o.dial != nil {
+		return o.dial(ctx, addr)
+	}
 	local, remote := net.Pipe()
 	go func() {
 		stop := context.AfterFunc(ctx, func() { _ = remote.Close() })

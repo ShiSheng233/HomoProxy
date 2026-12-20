@@ -151,7 +151,7 @@ func TestTraceRoutedFlowUsesRuleIdentityAndCapturedChain(t *testing.T) {
 	rules := current.core.Router().Rules()
 	root, _ := current.core.Outbound().Outbound("family")
 	end, _ := current.core.Outbound().Outbound("beta")
-	auto := &historicalGroup{echoOutbound{outbound.NewAdapter("urltest", "automatic", []string{"udp"}, nil)}}
+	auto := &historicalGroup{echoOutbound{Adapter: outbound.NewAdapter("urltest", "automatic", []string{"udp"}, nil)}}
 	m := adapter.InboundContext{
 		Network: "udp", Source: M.SocksaddrFrom(netip.MustParseAddr("192.168.1.10"), 3000),
 		Destination: M.SocksaddrFrom(netip.MustParseAddr("203.0.113.1"), 8080),

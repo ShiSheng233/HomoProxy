@@ -64,6 +64,8 @@ type instance struct {
 	platform    *platform
 	routes      *routeTracker
 	config      string
+	ctx         context.Context
+	probes      sync.WaitGroup
 	cancel      context.CancelFunc
 	diagnostics failureWindow
 }
@@ -136,7 +138,7 @@ func prepare(config string, owner *Engine) (*instance, error) {
 		cancel()
 		return nil, fmt.Errorf("initialize sing-box: %w", err)
 	}
-	next := &instance{core: core, platform: p, cancel: cancel, config: config}
+	next := &instance{core: core, platform: p, ctx: ctx, cancel: cancel, config: config}
 	if owner != nil {
 		if core.Router().NeedFindNeighbor() {
 			// UDP DNS interception can skip sing-box's neighbor lookup. The
@@ -263,6 +265,7 @@ func (s *instance) close() error {
 		s.platform.lan.retire()
 	}
 	s.cancel()
+	s.probes.Wait()
 	return s.core.Close()
 }
 

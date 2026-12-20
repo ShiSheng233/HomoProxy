@@ -14,7 +14,12 @@ enum WireChecks {
                 devices:["00:11:22:33:44:55":Policy(alias:"客厅电视",managed:true,outbound:"direct")],
                 rules:[RoutingRule(mac:"local",kind:"domain",value:"home.invalid",outbound:"direct")])
                 .validated().wire
-            value.singBox = ProxyProfile.direct
+            var dns = DNSSettingsViewModel(profile: ProxyProfile.direct)
+            dns.mode = .custom
+            dns.servers = [.init(tag: "upstream", kind: .udp, address: "192.0.2.53")]
+            dns.hosts = [.init(domain: "Printer.home.arpa.", addresses: ["192.168.87.22"]),
+                         .init(domain: "nas.home.arpa", addresses: ["fd00:87::23"])]
+            value.singBox = try dns.applying(to: ProxyProfile.direct)
             value.fileRouting = true
             value.allowEndpointAccess = true
             try value.serializedData().write(to:dir.appending(path:"change.pb"))

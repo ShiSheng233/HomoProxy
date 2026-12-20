@@ -8,6 +8,7 @@ protocol GatewayTransport: Sendable {
     func watch(_ receive: @Sendable @escaping (HP_Status) async -> Void) async throws
     func apply(_ value: HP_Change) async throws -> HP_Status
     func action(_ value: HP_Action) async throws -> HP_Status
+    func testLatency(_ request: HP_LatencyRequest) async throws -> HP_LatencyReply
     func local() async throws -> HP_LocalSettings
 }
 
@@ -58,6 +59,10 @@ struct ServiceClient: GatewayTransport {
     }
     func action(_ value: HP_Action) async throws -> HP_Status {
         try await call { try await $0.setState(value, options: Self.options()) }
+    }
+    func testLatency(_ request: HP_LatencyRequest) async throws -> HP_LatencyReply {
+        // Each wave of eight nodes has its own timeout. A batch may outlast an Apply.
+        try await call { try await $0.testLatency(request, options: Self.options(nil)) }
     }
     func local() async throws -> HP_LocalSettings {
         try await call { try await $0.localProfile(HP_Empty(), options: Self.options()) }

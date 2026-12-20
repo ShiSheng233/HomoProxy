@@ -10,9 +10,22 @@ service Gateway {
   rpc Watch(Empty) returns (stream Status);
   rpc Apply(Change) returns (Status);
   rpc SetState(Action) returns (Status);
+  rpc TestLatency(LatencyRequest) returns (LatencyReply);
   rpc LocalProfile(Empty) returns (LocalSettings);
 }
 message Empty {}
+message LatencyRequest {
+  repeated string tags = 1; // Empty selects all visible outbounds and endpoints.
+  string url = 2; // Empty uses https://www.gstatic.com/generate_204.
+  uint32 timeout_ms = 3; // Per node, zero uses 5000.
+}
+message LatencyResult {
+  string tag = 1;
+  uint32 delay_ms = 2; // Zero indicates failure.
+  string error = 3; // Fixed diagnostic only, never a dial error.
+  int64 tested_at = 4; // Unix seconds.
+}
+message LatencyReply { repeated LatencyResult results = 1; }
 message Change {
   int64 revision = 1;
   Settings config = 2;

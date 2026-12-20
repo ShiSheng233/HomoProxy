@@ -39,15 +39,41 @@ enum Page: String, CaseIterable {
         didSet { cachedTags = nil }
     }
     private var cachedTags: [String]?
+    private(set) var latency: [String: LatencyResult] = [:]
+    private(set) var testingTags = Set<String>()
+    private var latencyInProgress = false
     private(set) var sampleTime = ProcessInfo.processInfo.systemUptime
     private(set) var status = HP_Status() {
-        didSet { sampleTime = ProcessInfo.processInfo.systemUptime }
+        didSet {
+            sampleTime = ProcessInfo.processInfo.systemUptime
+            cachedInsights = nil
+        }
     }
     private(set) var connected = false
     private(set) var busy = false
     var fileRouting: Bool { workspace.fileRouting == true }
     var localTraffic: HP_Traffic {
         connected && status.localAttached ? status.localTraffic : HP_Traffic()
+    }
+    private var cachedInsights: InsightsViewModel?
+    var insights: InsightsViewModel {
+        // Match the Connections gateway scope. The local tunnel has its own snapshot.
+        guard running, !status.traffic.connections.isEmpty else { return .empty }
+        if let cachedInsights { return cachedInsights }
+        var owners: [Data: String] = [:]
+        for device in devices {
+            let title = device.title(settings.devices[device.mac] ?? Policy())
+            for ip in [device.ipv4] + (device.ipv6 ?? []) {
+                guard let key = DevicesViewModel.routedKey(ip) else { continue }
+                owners[key] = owners[key] == nil ? title : ""
+            }
+        }
+        let value = InsightsViewModel(flows: status.traffic.connections, deviceName: { ip in
+            guard let key = DevicesViewModel.routedKey(ip), let title = owners[key], !title.isEmpty else { return nil }
+            return title
+        })
+        cachedInsights = value
+        return value
     }
     private var sharedTraffic: HP_Traffic { running ? status.traffic : localTraffic }
     var tailscaleNetworks: [HP_TailscaleNetwork] { connected ? sharedTraffic.tailscale : [] }
@@ -136,6 +162,11 @@ enum Page: String, CaseIterable {
         self.gateway = gateway; self.store = store; self.tunnel = tunnel
         do { workspace = try store.load() }
         catch { startupIssue = "本地配置无法读取，请检查文件。" }
+        #if DEBUG
+        if preview {
+            for tag in tags where PolicyViewModel.visibleTag(tag) { latency[tag] = LatencyResult(LatencyViewModel.preview(tag)) }
+        }
+        #endif
     }
     var settings: GatewaySettings { workspace.settings }
     var running: Bool { connected && status.running }
@@ -149,6 +180,26 @@ enum Page: String, CaseIterable {
         let parsed = (try? ProxyProfile(workspace.profile, fileRouting: fileRouting).tags) ?? []
         cachedTags = parsed
         return parsed
+    }
+    func testLatency(_ tags: [String]) async throws {
+        guard isPreview || running || (connected && status.localAttached) else {
+            throw Validation.message("请先启动家庭网关或本机代理。")
+        }
+        guard !latencyInProgress else { throw Validation.message("已有测速任务正在进行。") }
+        var request = HP_LatencyRequest()
+        let available = Set(self.tags.filter(PolicyViewModel.visibleTag))
+        for tag in (tags.isEmpty ? self.tags : tags) where available.contains(tag) && testingTags.insert(tag).inserted {
+            request.tags.append(tag)
+        }
+        guard !testingTags.isEmpty else { throw Validation.message("没有可测速的节点。") }
+        latencyInProgress = true
+        render?()
+        defer { latencyInProgress = false; testingTags.removeAll(); render?() }
+        let reply = try await gateway.testLatency(request)
+        try Task.checkCancellation()
+        for result in reply.results where testingTags.contains(result.tag) {
+            latency[result.tag] = LatencyResult(result)
+        }
     }
     var serviceName: String {
         guard connected else { return "未连接" }
@@ -329,6 +380,11 @@ enum Page: String, CaseIterable {
         }
         workspace = committed
         cachedTags = profile.tags
+        if !latency.isEmpty || !testingTags.isEmpty {
+            let available = Set(profile.tags)
+            latency = latency.filter { available.contains($0.key) }
+            testingTags.formIntersection(available)
+        }
         syncFailed = false
         log.info("Settings saved")
         forceRefresh?()
@@ -343,6 +399,15 @@ enum Page: String, CaseIterable {
         next.fileRouting = fileRouting ? true : nil
         next.updated = Date(); next.autoUpdate = automatic && !subscription.isEmpty
         try await save(next)
+    }
+    func saveDNS(_ settings: DNSSettingsViewModel) async throws {
+        guard !actionInProgress else { throw Validation.message("正在应用配置，请稍后再试。") }
+        let source = try settings.applying(to: workspace.profile)
+        guard !source.utf8.elementsEqual(workspace.profile.utf8) else { return }
+        // Endpoint approval belongs to the exact reviewed document. A changed
+        // profile requiring access must be confirmed in the profile editor.
+        try await updateProfile(source, subscription: workspace.subscription,
+                                automatic: workspace.autoUpdate, fileRouting: fileRouting)
     }
     /// HTTP may take tens of seconds. Only the final validated write owns
     /// the action lock, so stopping the gateway or DHCP never waits on a URL.

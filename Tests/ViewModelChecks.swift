@@ -678,6 +678,12 @@ enum ViewModelChecks {
         try expect(conflict.status.ready && !conflict.status.dhcpReady && !conflict.status.fault.isEmpty,"预览未显示 DHCP 冲突")
         try expect(!stopped.running && !stopped.menu.dhcpAllowed, "停机预览不可分配地址")
         try expect(!ready.status.traffic.connections.isEmpty && !ready.status.events.isEmpty, "预览缺少数据")
+        let insights = ready.insights
+        try expect(insights.outbounds.count >= 4 && insights.hosts.count >= 5 && insights == second.insights,
+                   "预览流量分布不完整或不稳定")
+        try expect(Set(insights.ruleHits.keys) == Set(1...ready.settings.rules.count) &&
+                   ready.tailscaleNetworks.first.map({ TailnetViewModel($0).onlinePeers >= 2 }) == true,
+                   "预览缺少例外规则命中或在线对端")
         let id = "02:34:56:78:01:23"
         _ = try await ready.toggleDevice(id)
         try expect(ready.settings.devices[id]?.managed == false && second.settings.devices[id]?.managed == true, "预览之间存在共享状态")
@@ -774,6 +780,140 @@ enum ViewModelChecks {
         try expect(TraceViewModel(flow).condition == "逻辑规则", "逻辑条件应明确标记")
     }
 
+    private static func trafficInsights() throws {
+        func flow(_ tag: String, _ source: String, _ target: String, _ down: Int64, _ up: Int64) -> HP_Flow {
+            HP_Flow.with {
+                $0.outbound = tag; $0.source = source; $0.destination = target
+                $0.downloadBytes = down; $0.uploadBytes = up; $0.active = true
+                $0.trace.rule.kind = "exception"; $0.trace.rule.number = 2
+            }
+        }
+        var flows = [
+            flow("node4", "[2001:db8::5]:80", "[2001:db8::1]:443", 90, 10),
+            flow("node10", "192.168.60.88:55", "192.0.2.3:80", 30, 10),
+            flow("node2", "10.0.0.2", "192.0.2.4:443", 20, 20),
+            flow("node1", "10.0.0.1", "host.example:123", 10, 30),
+            flow("node4", "2001:db8::5", "2001:db8::1", 10, 0)
+        ]
+        flows[0].trace.hops = [
+            HP_RouteHop.with { $0.tag = "family"; $0.selected = "auto" },
+            HP_RouteHop.with { $0.tag = "auto"; $0.selected = "node4" },
+            HP_RouteHop.with { $0.tag = "family" }
+        ]
+        flows[2].domain = "site.example"; flows[2].trace.rule.kind = "profile"
+        flows[3].active = false
+        flows[4].trace.rule.number = 0
+        let all = InsightsViewModel(flows: flows)
+        try expect(all.totalConnections == 4 && all.totalDownload == 160 && all.totalUpload == 70,
+                   "已结束的连接应保留流量并排除在活动计数之外")
+        try expect(all.outbounds.map(\.name) == ["node4", "node2", "node10", "node1"], "同流量出口未按活动数和名称排序")
+        try expect(all.hosts.first?.name == "2001:db8::1" && all.hosts.first?.bytes == 110 &&
+                   Set(all.hosts.map(\.name)) == ["2001:db8::1", "192.0.2.3", "site.example", "host.example"],
+                   "域名优先级或目标端口处理错误")
+        try expect(all.ruleHits == [2: 2], "例外命中混入配置规则、无编号规则或历史连接")
+        try expect(all.nodeLoad == ["family": 1, "auto": 1, "node4": 2, "node10": 1, "node2": 1],
+                   "嵌套策略组和最终节点未按活动连接去重")
+        let top = InsightsViewModel(flows: flows, deviceName: { $0 == "2001:db8::5" ? "电视" : nil }, limit: 2)
+        try expect(top.outbounds.map(\.name) == ["node4", "node2", "其他"] &&
+                   top.outbounds.last == .init(name: "其他", connections: 1, download: 40, upload: 40, fraction: 80.0 / 230),
+                   "其余出口的流量或比例错误")
+        try expect(top.devices.map(\.name) == ["电视", "10.0.0.2", "其他"] && top.devices.first?.connections == 2 &&
+                   top.devices.last?.bytes == 80 && top.hosts.count == 2 && top.hosts.first?.fraction == 110.0 / 230,
+                   "设备归并或热门主机截取错误")
+        for shares in [all.outbounds, top.hosts, top.devices] {
+            try expect(shares.allSatisfy { $0.fraction.isFinite && $0.fraction >= 0 } &&
+                       shares.reduce(0.0) { $0 + $1.fraction } <= 1, "占比超出范围")
+        }
+        let home = Household(configured()).model
+        var snapshot = HP_Status.with {
+            $0.running = true; $0.localAttached = true; $0.localTraffic.connections = flows
+            $0.traffic.connections = flows
+            $0.devices = [HP_Device.with {
+                $0.mac = television; $0.ipv4 = "192.168.60.88"; $0.ipv6 = ["2001:db8:0:0::5"]
+            }]
+        }
+        home.receive(snapshot)
+        try expect(home.insights.totalConnections == 4 && home.insights.devices.first?.name == "客厅电视" &&
+                   home.insights.devices.first?.bytes == 150, "网关统计混入本机流量或未合并设备的双栈地址")
+        for i in flows.indices { flows[i].downloadBytes = 0; flows[i].uploadBytes = 0 }
+        snapshot.traffic.connections = flows
+        home.receive(snapshot)
+        try expect(home.insights.outbounds.map(\.fraction) == [0.5, 0.25, 0.25, 0], "同版本更新未刷新，或零流量未按活动连接分配")
+        let idle = InsightsViewModel(flows: [flows[3]])
+        try expect(idle.isEmpty && idle.outbounds.first?.fraction == 0, "无活动连接时占比应为零")
+        snapshot.running = false
+        home.receive(snapshot)
+        try expect(home.insights == .empty, "网关停止后仍有流量统计")
+    }
+
+    private static func connectionFilters() throws {
+        typealias Chip = ConnectionsViewModel.Chip
+        let direct = HP_Flow.with { $0.trace.finalType = "direct"; $0.outbound = "direct"; $0.domain = "one.example" }
+        let other = HP_Flow.with { $0.outbound = "node2"; $0.active = true; $0.domain = "two.example" }
+        let third = HP_Flow.with { $0.outbound = "node10" }
+        let first = HP_Traffic.with { $0.connections = [third, direct, other, direct] }
+        let latest = HP_Traffic.with { $0.connections = [other] }
+        var list = ConnectionsViewModel()
+        list.update(gateway: first, local: latest, running: true)
+        let chips = [Chip(name: "直连", count: 2), Chip(name: "node2", count: 1), Chip(name: "node10", count: 1)]
+        list.outboundFilter = "直连"
+        try expect(list.rows.map(\.flow) == [direct, direct] && list.outboundChips == chips, "未按最终出口筛选或统计全部连接")
+        list.query = "two.example"
+        try expect(list.countText == "0 条" && list.outboundChips == chips, "搜索与出口筛选未取交集或改变了统计")
+        list.query = ""
+        list.paused = true
+        list.update(gateway: first, local: latest, running: false)
+        list.update(gateway: latest, local: first, running: true)
+        try expect(list.countText == "2 条" && list.outboundChips == chips, "暂停时快照被替换")
+        list.paused = false
+        try expect(list.rows.isEmpty && list.outboundFilter == "直连" &&
+                   list.outboundChips == [Chip(name: "node2", count: 1), Chip(name: "直连", count: 0)],
+                   "恢复时未使用最新快照或丢失了已选出口")
+        list.outboundFilter = nil
+        try expect(list.rows.map(\.flow) == [other] && list.outboundChips == [Chip(name: "node2", count: 1)], "取消筛选后仍有空出口")
+        list.scope = .local
+        try expect(list.outboundChips == chips && list.rows.map(\.flow) == first.connections, "本机范围未应用最新快照")
+    }
+
+    private static func tailnetProjection() throws {
+        func region(_ code: String, _ us: Int64) -> HP_DerpRegion {
+            HP_DerpRegion.with { $0.code = code; $0.latencyUs = us; $0.v4Us = us }
+        }
+        func peer(_ name: String, _ path: String, online: Bool = true) -> HP_TailscalePeer {
+            HP_TailscalePeer.with {
+                $0.name = name; $0.online = online; $0.active = !path.isEmpty; $0.path = path; $0.lastSeen = 1_800_000_000
+            }
+        }
+        var network = HP_TailscaleNetwork.with {
+            $0.hostname = "Mac"; $0.addresses = ["100.64.0.1", "fd00::1"]; $0.state = "Running"; $0.homeDerp = "hkg"
+            $0.report.checkedAt = 1_800_000_000; $0.report.udp = true; $0.report.mappingVaries = false
+            $0.report.regions = [region("sin", 0), region("lax", 40_000), region("nrt", 10_000), region("HKG", 20_000)]
+            $0.totalPeers = 8
+            $0.peers = [peer("B", "", online: false), peer("A", ""), peer("E", "peer-relay"), peer("D", "derp"), peer("C", "direct")]
+        }
+        let view = TailnetViewModel(network)
+        try expect(view.title == "Tailscale" && view.subtitle == "Mac  100.64.0.1" && view.stateTone == .good &&
+                   view.facts == [.init(label: "本机地址", value: "100.64.0.1\nfd00::1")], "网络标题、地址或状态错误")
+        try expect(view.metrics.map(\.value) == ["100.64.0.1", "HKG", "在线 4 / 8"] &&
+                   view.metrics.compactMap(\.detail) == ["fd00::1", "20 ms"], "首选 DERP 或可见对端统计错误")
+        try expect(view.checks.map(\.ok) == [true, false, false] && view.nat == "NAT 映射一致" && view.checkedAt != nil,
+                   "网络检查或 NAT 映射丢失")
+        try expect(view.regions.map(\.code) == ["HKG", "NRT", "LAX", "SIN"] && view.regions.first?.preferred == true &&
+                   view.regions.map(\.fraction) == [0.5, 0.25, 1, 0] && view.regions.last?.latency == "—", "地区顺序或延迟比例错误")
+        try expect(view.peers.map(\.name) == ["C", "D", "E", "A", "B"] && view.peers.map(\.pathTone) == [.good, .accent, .accent, .muted, .muted] &&
+                   view.peers.compactMap(\.lastSeen).count == 1 && view.peers.last?.lastSeen == view.checkedAt.map { "上次在线 " + $0 },
+                   "对端路径顺序、颜色或上次在线时间错误")
+        network.state = "NeedsLogin"
+        let pending = TailnetViewModel(network)
+        try expect(pending.stateTone == .warning && pending.checks.isEmpty && pending.nat == nil && pending.regions.isEmpty &&
+                   pending.onlinePeers == 0 && pending.peers.allSatisfy { $0.state == "状态未知" && $0.path == nil && $0.lastSeen == nil },
+                   "登录前仍展示上次连接状态")
+        network.state = "Stopped"
+        try expect(TailnetViewModel(network).stateTone == .muted, "停止时状态颜色错误")
+        network.state = "Running"; network.clearReport()
+        try expect(TailnetViewModel(network).checks.isEmpty, "缺少报告时不应显示网络检查失败")
+    }
+
     private static func coexistence() async throws {
         let h = Household(configured())
         try await h.model.startLocal()
@@ -799,6 +939,114 @@ enum ViewModelChecks {
         try expect(h.proxy.stops == 1 && h.model.running && h.model.status.dhcpReady,"不安全的网口变化应仅停本机代理")
     }
 
+    // MARK: - Insights batch 2
+
+    private static func connectionInspector() throws {
+        let device = DeviceRecord(mac: television, hostname: "TV", ipv4: "192.168.60.88",
+                                  ipv6: ["2001:0DB8:0:0::5", "2001:db8::5", "fe80::1", "::1", "fd00::1%en0"])
+        let policy = Policy(alias: "客厅电视", fixed: "192.168.60.99")
+        let filter = ConnectionsViewModel.deviceFilter(for: device, policy: policy)
+        try expect(filter.title == "客厅电视" && filter.addresses == ["192.168.60.88", "2001:db8::5"],
+                   "设备筛选应归一化双栈地址，排除预留和非路由地址")
+        func flow(_ id: Int64, _ source: String, _ domain: String, _ outbound: String) -> HP_Flow {
+            HP_Flow.with {
+                $0.id = id; $0.active = id != 5; $0.source = source; $0.domain = domain; $0.outbound = outbound
+                $0.downloadBytes = 10 * id; $0.uploadBytes = id
+                $0.trace.rule.kind = id == 3 ? "profile" : "exception"
+                $0.trace.rule.number = id == 4 ? 2 : 1
+            }
+        }
+        var flows = [flow(1, "192.168.60.88:443", "video.test", "东京"),
+                     flow(2, "[2001:db8::5]:80", "music.test", "东京"),
+                     flow(3, "2001:DB8:0:0:0:0:0:5", "video.test", "香港"),
+                     flow(4, device.ipv4, "news.test", "新加坡"),
+                     flow(5, "2001:db8::5", "", "direct"),
+                     flow(6, policy.fixed, "video.other", "首尔")]
+        flows[4].destination = "[2001:db8::8]:443"
+        flows[4].trace.finalType = "direct"
+        let activity = ConnectionsViewModel.activity(flows: flows, addresses: filter.addresses)
+        try expect(activity.connections == 4 && activity.download == 150 && activity.upload == 15 &&
+                   activity.topHosts.map(\.name) == ["2001:db8::8", "video.test", "news.test"] &&
+                   activity.topHosts[1].connections == 2 && activity.topHosts[1].fraction == 44.0 / 165,
+                   "设备活动未合并同一主机、区分活跃连接或限制前三项")
+        try expect(ConnectionsViewModel.activity(flows: flows, addresses: []) ==
+                   DeviceActivity(connections: 0, download: 0, upload: 0, topHosts: []), "无地址设备匹配到了连接")
+        var list = ConnectionsViewModel()
+        list.update(gateway: HP_Traffic.with { $0.connections = flows }, local: HP_Traffic(), running: true)
+        let all = list.summary(selection: nil)
+        try expect(all.count == 6 && all.active == 5 && all.download == 210 && all.upload == 21 &&
+                   all.outbounds.map(\.name) == ["首尔", "直连", "新加坡", "东京"] &&
+                   all.hosts.map(\.name) == ["video.other", "2001:db8::8", "video.test", "news.test"],
+                   "检查器应只返回前四个出口和主机，并按最终出口归并")
+        list.deviceFilter = filter
+        list.sort = (.download, false)
+        try expect(list.rows.map(\.flow.id) == [5, 4, 3, 2, 1] && list.summary().download == 150,
+                   "筛选后的检查器混入了其他设备")
+        let selected = list.summary(selection: IndexSet([0, 2, 99]))
+        try expect(selected.count == 2 && selected.active == 1 && selected.download == 80 && selected.upload == 8 &&
+                   selected.outbounds.map(\.name) == ["直连", "香港"] && selected.hosts.first?.fraction == 55.0 / 88,
+                   "多选未按排序后可见行统计或未忽略失效索引")
+        try expect(list.summary(selection: IndexSet()).count == 0, "空选区不应统计全部连接")
+        list.ruleFilter = .init(number: 1, title: "规则 #1")
+        try expect(list.rows.map(\.flow.id) == [5, 2, 1], "例外筛选混入配置规则、其他编号或遗漏历史连接")
+        list.outboundFilter = "东京"
+        list.query = " VIDEO "
+        let filters = list.activeFilters
+        try expect(list.rows.map(\.flow.id) == [1] && filters.map(\.title) == ["客厅电视", "规则 #1", "东京", "VIDEO"],
+                   "组合筛选或标签错误")
+        list.clear(filters[3])
+        try expect(list.rows.map(\.flow.id) == [2, 1], "清除搜索时丢失其他条件")
+        list.clear(filters[2])
+        list.clear(filters[0])
+        try expect(list.rows.map(\.flow.id) == [6, 5, 2, 1], "移除设备和出口后没有保留例外筛选")
+        list.clear(filters[1])
+        try expect(list.activeFilters.isEmpty && list.summary() == all, "清除筛选后统计未恢复")
+    }
+
+    private static func chartReadout() throws {
+        let empty = RateHistory()
+        try expect(empty.sample(atFraction: 0.5) == nil && empty.stats(in: nil) == nil, "空图表不应返回速率")
+        let history = RateHistory(samples: [GatewayRate(time: 40, upload: 9, download: 3),
+                                            GatewayRate(time: 70, upload: 3, download: 12),
+                                            GatewayRate(time: 85, upload: 2, download: 6),
+                                            GatewayRate(time: 100, upload: 6, download: 7)])
+        try expect(history.sample(atFraction: 0)?.time == 40 && history.sample(atFraction: 1)?.time == 100 &&
+                   history.sample(atFraction: 0.49)?.time == 70 && history.sample(nearest: 84)?.time == 85,
+                   "悬停读数未按最近一分钟的实际时间定位")
+        try expect(history.stats() == RateStats(peakDownload: 12, peakUpload: 9, averageDownload: 7, averageUpload: 5),
+                   "全窗口的峰值或平均值错误")
+        try expect(history.stats(in: 0.5...0.75) == RateStats(peakDownload: 12, peakUpload: 3, averageDownload: 9, averageUpload: 2.5)
+                   && history.stats(in: 0.51...0.74) == nil, "选区边界或无样本范围错误")
+        let short = RateHistory(samples: Array(history.samples.suffix(2)))
+        try expect(short.stats(in: 0...0.5) == nil && short.sample(atFraction: 0.7)?.time == 85,
+                   "不足一分钟的曲线被拉伸到整个窗口")
+    }
+
+    private static func foldedLogs() throws {
+        func event(_ time: Int64, _ level: String, _ category: String = "DNS", _ message: String = "Timeout") -> HP_Event {
+            HP_Event.with { $0.time = time; $0.level = level; $0.category = category; $0.message = message }
+        }
+        var log = LogViewModel()
+        log.update(events: [event(7, "error"), event(6, "error"), event(5, "info"), event(4, "error"),
+                            event(3, "error", "代理"), event(2, "warning"), event(1, "warn"), event(0, "warn", "DNS", "恢复")])
+        try expect(log.entries.map(\.lastTime) == [7, 5, 4, 3, 2, 1, 0] && log.entries.first?.time == 6 &&
+                   log.entries.map(\.repeats) == [2, 1, 1, 1, 1, 1, 1], "日志折叠条件、时间顺序或次数错误")
+        try expect(log.levelCounts == [.all: 8, .warning: 7, .error: 4], "级别计数应保留重复事件并兼容两种警告级别")
+        log.levelFilter = .warning
+        log.query = " tImEoUt "
+        try expect(log.entries.map(\.lastTime) == [7, 4, 3, 2, 1], "警告或搜索错误，或跨越隐藏的日志折叠")
+        log.paused = true
+        log.update(events: [])
+        log.update(events: [event(10, "info")])
+        log.levelFilter = .error
+        log.query = "dns"
+        try expect(log.entries.map(\.lastTime) == [7, 4] && log.levelCounts[.all] == 8, "暂停时应在冻结快照中筛选")
+        log.paused = false
+        try expect(log.entries.isEmpty && log.levelCounts == [.all: 1, .warning: 0, .error: 0], "恢复后筛选或计数错误")
+        log.levelFilter = .all
+        try expect(log.entries.first?.time == 10, "恢复后未应用最新日志")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         if args.count == 3 && ["--encode", "--decode"].contains(args[1]) {
@@ -816,6 +1064,12 @@ enum ViewModelChecks {
         count += try checkRuleList()
         count += try checkPolicies()
         try historicalDecisions()
+        try trafficInsights()
+        try connectionFilters()
+        try connectionInspector()
+        try chartReadout()
+        try foldedLogs()
+        try tailnetProjection()
         try transportMapping()
         try profileStorage()
         try subscriptionRules()
@@ -832,6 +1086,194 @@ enum ViewModelChecks {
         try await synchronizedSave()
         try await failedSaves()
         try await singleAction()
+        try await latencyChecks()
+        try await dnsChecks()
+        try managedHostsChecks()
         print("窗口、菜单、代理配置、订阅和失败恢复的 \(count) 项离线检查通过。")
+    }
+}
+
+// MARK: - Latency and DNS
+
+private extension RecordingGateway {
+    func testLatency(_ request: HP_LatencyRequest) async throws -> HP_LatencyReply {
+        HP_LatencyReply.with { reply in
+            reply.results = request.tags.map { tag in
+                HP_LatencyResult.with {
+                    $0.tag = tag; $0.testedAt = 1_800_000_000
+                    if tag == "studio" { $0.error = "超时" } else { $0.delayMs = 123 }
+                }
+            }
+        }
+    }
+}
+
+private extension ViewModelChecks {
+    static func latencyChecks() async throws {
+        typealias L = LatencyViewModel
+        func result(_ delay: Int) -> LatencyResult {
+            LatencyResult(delay: delay, error: nil, testedAt: .distantPast)
+        }
+        let failure = LatencyResult(delay: nil, error: "超时", testedAt: .distantPast)
+        try expect(L.grade(result(299)) == .fast && L.grade(result(300)) == .medium &&
+                   L.grade(result(799)) == .medium && L.grade(result(800)) == .slow, "延迟等级边界错误")
+        try expect(L.grade(nil) == .untested && L.grade(failure) == .failed && L.grade(failure, testing: true) == .testing &&
+                   L.text(nil) == "未测" && L.text(failure) == "超时" && L.text(result(123)) == "123 ms" &&
+                   L.text(result(123), testing: true) == "测速中", "测速状态或单位错误")
+        let nodes = ["slow", "failed", "fast", "tie", "new"].map {
+            PolicyViewModel.Node(tag: $0, kind: "socks", selected: false, path: [])
+        }
+        let sorted = L.sorted(nodes: nodes, by: ["slow": result(900), "fast": result(15), "tie": result(15), "failed": failure])
+        try expect(sorted.map(\.tag) == ["fast", "tie", "slow", "failed", "new"], "延迟排序更改了并列节点顺序")
+        var w = Workspace()
+        w.profile = profile
+        let h = Household(w)
+        try await rejects("停止时仍能测速") { try await h.model.testLatency([]) }
+        var state = HP_Status.with { $0.localAttached = true; $0.revision = 10 }
+        h.model.receive(state)
+        var pending = Set<String>()
+        h.model.render = { [weak model = h.model] in pending.formUnion(model?.testingTags ?? []) }
+        try await h.model.testLatency([])
+        state.revision += 1
+        state.localAttached = false
+        h.model.receive(state)
+        try expect(pending == Set(h.model.tags) && h.model.testingTags.isEmpty && h.model.latency["studio"]?.delay == nil &&
+                   h.model.latency["studio"]?.error == "超时" && h.model.latency["family"]?.delay == 123 &&
+                   h.model.latency["direct"]?.testedAt.timeIntervalSince1970 == 1_800_000_000, "本机测速状态未保留")
+        try await h.model.updateProfile(ProxyProfile.direct, subscription: "", automatic: false)
+        try expect(Set(h.model.latency.keys) == ["direct"], "已删除节点仍有测速结果")
+        #if DEBUG
+        let preview = HomeViewModel.preview()
+        let first = preview.latency
+        try await preview.testLatency(["东京", "新加坡", "洛杉矶"])
+        try expect(preview.latency == first && L.grade(first["东京"]) == .fast && L.grade(first["新加坡"]) == .slow &&
+                   L.grade(first["洛杉矶"]) == .failed, "预览测速不稳定")
+        #endif
+    }
+
+    static func dnsChecks() async throws {
+        typealias DNS = DNSSettingsViewModel
+        let prefix = "\u{feff}{\r\n  // 𠮷 dns\r\n  \"n\":1.000e-8,\r\n  \"d\\u006es\" /*配置*/: "
+        let suffix = ", // 保留\r\n  \"route\": {\"final\": \"direct\"},\r\n}"
+        let original = prefix + #"{"servers":[{"type":"hosts","tag":"local","predefined":{"z.test":"127.0.0.1","a.test":["::1"]}},],"final":"local"}"# + suffix
+        var dns = DNS(profile: original)
+        try expect(dns.editable && dns.hosts.first?.addresses == ["127.0.0.1"] && dns.final == "local", "Hosts 格式解析错误")
+        dns.hosts[0].addresses = ["192.0.2.7", "2001:db8::7"]
+        dns.servers.append(.init(tag: "加密\"DNS", kind: .https, address: "dns.example", detour: "direct"))
+        let edited = try dns.applying(to: original)
+        try expect(edited.utf8.starts(with: prefix.utf8) && edited.hasSuffix(suffix) && edited.contains("\r\n    \"servers\": [") &&
+                   DNS(profile: edited) == dns, "DNS 编辑破坏了注释、缩进或 Hosts 内容")
+        let absent = "/* { */{\n  // 原文\n  \"route\": {},\n}"
+        var addition = DNS(profile: absent)
+        try expect(addition.mode == .profile && (try addition.applying(to: absent)) == absent, "缺省模式不应改写配置")
+        addition.mode = .custom
+        addition.servers = [.init(tag: "dns", kind: .udp, address: "192.0.2.53")]
+        let inserted = try addition.applying(to: absent)
+        try expect(DNS(profile: inserted) == addition && inserted.hasSuffix("\n  // 原文\n  \"route\": {},\n}"), "插入 DNS 改写了其他字段")
+        for text in [inserted, #"{"dns":{} /*keep*/,}"#, #"{"route":{} /*keep*/,"dns":{}}"#] {
+            var reset = DNS(profile: text)
+            reset.mode = .profile
+            let restored = try reset.applying(to: text)
+            try expect(DNS(profile: restored) == reset && (!text.contains("keep") || restored.contains("keep")), "删除 DNS 丢失注释或逗号错误")
+        }
+        for unsafe in [#"{"dns":{"rules":[]}}"#, #"{"dns":{"servers":[{"type":"https","headers":{"token":"private"}}]}}"#,
+                       #"{"dns":{"servers":[{"type":"future"}]}}"#, #"{"dns":{"servers":[{"type":"hosts","predefined":{"a":false}}]}}"#] {
+            let locked = DNS(profile: unsafe)
+            try expect(!locked.editable && locked.reason != nil && (try? locked.applying(to: unsafe)) == nil &&
+                       (try? addition.applying(to: unsafe)) == nil && !String(describing: locked).contains("private"), "未识别的 DNS 选项被覆盖或泄漏")
+        }
+        for invalid in ["localhost", "127.0.0.1", "::1", "https://dns.example", "foo..test", "999.1.1.1"] {
+            var bad = addition
+            bad.servers[0].address = invalid
+            try expect(bad.validationMessage != nil, "接受了无效 DNS 地址")
+        }
+        dns.hosts[0].addresses = ["not-an-ip"]
+        try expect(dns.validationMessage != nil, "接受了无效 Hosts 地址")
+        var bad = addition
+        bad.servers += addition.servers
+        try expect(bad.validationMessage != nil, "接受了重名 DNS 服务器")
+        bad = addition
+        bad.final = "missing"
+        try expect(bad.validationMessage != nil, "接受了不存在的默认服务器")
+        var w = configured()
+        w.fileRouting = true; w.subscription = subscription; w.autoUpdate = true
+        let h = Household(w)
+        try await h.model.connect()
+        var change = DNS(profile: w.profile)
+        change.servers[0].address = "192.0.2.9"
+        try await h.model.saveDNS(change)
+        let saved = h.model.workspace
+        let applied = await h.gateway.changes.last
+        try expect(saved.previousProfile == w.profile && saved.autoUpdate && saved.subscription == subscription &&
+                   applied?.fileRouting == true && DNS(profile: applied?.singBox ?? "") == change, "DNS 保存绕过配置流程或丢失订阅")
+        w.profile = #"{"endpoints":[{"type":"tailscale","tag":"mesh","advertise_exit_node":true}]}"#
+        w.settings = GatewaySettings(); w.allowEndpointAccess = true
+        let protected = Household(w)
+        try await rejects("DNS 改动继承了旧文档的端点权限") { try await protected.model.saveDNS(addition) }
+        try expect(protected.store.attempts == 0, "未经审核的端点配置被写入")
+    }
+
+    static func managedHostsChecks() throws {
+        typealias DNS = DNSSettingsViewModel
+        typealias Object = [String: Any]
+        func block(_ source: String) throws -> Object {
+            guard let root = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? Object,
+                  let dns = root["dns"] as? Object else { throw Failure(description: "缺少 DNS 配置") }
+            return dns
+        }
+        try expect(DNS.newServerTag(existing: []) == "dns-1" &&
+                   DNS.newServerTag(existing: ["dns-3", "dns-1"]) == "dns-2", "DNS 标签未使用首个可用编号")
+        var draft = DNS(profile: "{}")
+        draft.mode = .custom
+        draft.servers = [.init(tag: "hosts", kind: .udp, address: "192.0.2.53"),
+                         .init(tag: "hosts-1", kind: .tls, address: "192.0.2.54")]
+        draft.hosts = [.init(domain: "Nas.test.", addresses: ["192.0.2.4"]), .init(domain: "tv.test", addresses: ["::1"])]
+        try expect(draft.validationMessage == nil, "缺少手工 Hosts 服务器时无法保存映射")
+        let source = try draft.applying(to: "{}")
+        var reopened = DNS(profile: source)
+        let rules = try block(source)["rules"] as? [Object]
+        try expect(reopened.editable && reopened == draft && reopened.servers.last?.tag == "hosts-2" &&
+                   reopened.final == "hosts" && rules?.count == 1 && rules?.first?["server"] as? String == "hosts-2" &&
+                   rules?.first?["domain"] as? [String] == ["nas.test", "tv.test"], "自动生成的 Hosts 规则、标签或默认服务器错误")
+        try expect(try reopened.applying(to: source) == source, "重复保存导致规则重复或改写原文")
+        reopened.hosts.removeFirst()
+        reopened.hosts[0].domain = "screen.test"
+        reopened.final = "hosts-1"
+        let renamed = try reopened.applying(to: source)
+        try expect(DNS(profile: renamed) == reopened && !renamed.contains("tv.test") && !renamed.contains("nas.test"), "映射更新后仍有旧规则")
+        reopened.hosts = []
+        let cleared = try reopened.applying(to: renamed)
+        let after = DNS(profile: cleared)
+        try expect(try block(cleared)["rules"] == nil && after.servers == draft.servers && after.final == "hosts-1", "删除最后一条映射没有清理 Hosts")
+
+        let legacy = #"{"dns":{"servers":[{"type":"hosts","tag":"local","predefined":{"nas.test":"192.0.2.4"}},{"type":"udp","tag":"up","server":"192.0.2.53"}]}}"#
+        let migrated = try DNS(profile: legacy).applying(to: legacy)
+        let legacyRules = try block(migrated)["rules"] as? [Object]
+        try expect(legacyRules?.first?["server"] as? String == "local" && DNS(profile: migrated).final == "up", "未修复缺少路由的已有 Hosts 服务器")
+        var only = DNS(profile: "{}")
+        only.mode = .custom
+        only.servers = [DNS.newHostsServer()]
+        only.hosts = [.init(domain: "nas.test", addresses: ["192.0.2.4"])]
+        only.final = "hosts"
+        let single = try only.applying(to: "{}")
+        only.hosts = []
+        let removed = DNS(profile: try only.applying(to: single))
+        try expect(removed.servers.isEmpty && removed.final == nil && removed.editable, "未清除已删除 Hosts 的默认引用")
+        draft.hosts[0].domain = "*.example"
+        try expect(draft.validationMessage?.contains("通配符") == true && (try? draft.applying(to: "{}")) == nil, "接受了无法解析的通配符")
+        draft.hosts[0].domain = "TV.test."
+        try expect(draft.validationMessage != nil, "规范化后重复的 Hosts 域名未被识别")
+        for extra in [
+            #"[{"domain":["nas.test"],"server":"up"}]"#,
+            #"[{"domain":["other.test"],"server":"local"}]"#,
+            #"[{"domain":"nas.test","server":"local"}]"#,
+            #"[{"domain_suffix":["nas.test"],"server":"local"}]"#,
+            #"[{"domain":["nas.test"],"server":"local","invert":true}]"#,
+            #"[{"domain":["nas.test"],"server":"local"},{"server":"up"}]"#
+        ] {
+            let foreign = String(legacy.dropLast(2)) + ",\"rules\":" + extra + "}}"
+            let locked = DNS(profile: foreign)
+            try expect(!locked.editable && locked.reason != nil && (try? after.applying(to: foreign)) == nil, "覆盖了非托管 DNS 规则")
+        }
     }
 }

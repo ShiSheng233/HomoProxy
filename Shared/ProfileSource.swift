@@ -6,6 +6,8 @@ struct ProfileSource {
     struct Field {
         let path: [String]
         let range: NSRange
+        let valueStart: Int
+        var comma: Int?
     }
 
     let json: String
@@ -115,10 +117,12 @@ struct ProfileSource {
             try skipTrivia()
             var keys = Set<String>()
             var count = 0
+            var previousField: Int?
             while token != close {
                 if count > 0 {
                     guard token == "," else { throw error("缺少逗号或结束括号") }
                     let comma = index
+                    if let previousField { fields[previousField].comma = comma }
                     index += 1
                     try skipTrivia()
                     if token == close { blank(comma); break }
@@ -136,9 +140,12 @@ struct ProfileSource {
                     // Reserve the parent before its descendants so fields stay
                     // in source order even when a value is an entire object.
                     let slot = fields.count
-                    fields.append(Field(path: keyPath, range: NSRange()))
+                    let valueStart = index
+                    previousField = slot
+                    fields.append(Field(path: keyPath, range: NSRange(), valueStart: valueStart))
                     try value(path: keyPath)
-                    fields[slot] = Field(path: keyPath, range: NSRange(location: start, length: index - start))
+                    fields[slot] = Field(path: keyPath, range: NSRange(location: start, length: index - start),
+                                         valueStart: valueStart)
                 } else {
                     try value(path: path, element: count)
                 }

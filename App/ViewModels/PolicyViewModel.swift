@@ -75,7 +75,7 @@ struct PolicyViewModel: Equatable {
         "vmess", "trojan", "naive", "ssh", "shadowtls", "vless", "anytls", "hysteria", "hysteria2", "tuic"
     ]
 
-    private static func visibleTag(_ tag: String) -> Bool {
+    static func visibleTag(_ tag: String) -> Bool {
         !tag.isEmpty && tag.utf8.count <= 512 && !tag.contains("://") &&
         !(tag.contains("@") && tag.contains(":")) &&
         tag == tag.trimmingCharacters(in: .whitespacesAndNewlines) &&
@@ -237,12 +237,19 @@ struct PolicyViewModel: Equatable {
     }
 
     static func preferredDERP(_ network: HP_TailscaleNetwork) -> String? {
+        preferredDERP(network) { code, delay in
+            delay.map { code + "  " + $0 } ?? code
+        }
+    }
+
+    static func preferredDERP<T>(_ network: HP_TailscaleNetwork, format: (String, String?) -> T) -> T? {
         let code = network.homeDerp.uppercased()
         guard !code.isEmpty else { return nil }
         guard network.state == "Running", network.hasReport, network.report.checkedAt > 0,
-              let match = network.report.regions.first(where: { $0.code.uppercased() == code }),
-              let delay = latency(match.latencyUs) else { return code }
-        return code + "  " + delay
+              let match = network.report.regions.first(where: { $0.code.uppercased() == code }) else {
+            return format(code, nil)
+        }
+        return format(code, latency(match.latencyUs))
     }
 
     // A preferred DERP location does not describe an active peer path.

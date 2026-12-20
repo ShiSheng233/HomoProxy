@@ -150,7 +150,7 @@ final class DevicesViewModel {
         return IPv4Address(text)?.rawValue
     }
 
-    private static func routedKey(_ text: String) -> Data? {
+    nonisolated static func routedKey(_ text: String) -> Data? {
         guard !text.isEmpty, !text.contains("%") else { return nil }
         if text.contains(":") {
             guard let ip = IPv6Address(text), !ip.isLinkLocal, !ip.isLoopback,

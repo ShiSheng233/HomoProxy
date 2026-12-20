@@ -32,6 +32,10 @@ private actor PreviewGateway: GatewayTransport {
         return state
     }
     func action(_ value: HP_Action) async throws -> HP_Status { state }
+    func testLatency(_ request: HP_LatencyRequest) async throws -> HP_LatencyReply {
+        try await Task.sleep(for: .milliseconds(350))
+        return HP_LatencyReply.with { $0.results = request.tags.map(LatencyViewModel.preview) }
+    }
     func local() async throws -> HP_LocalSettings { HP_LocalSettings() }
 }
 
@@ -63,7 +67,11 @@ extension HomeViewModel {
           "inbounds": [{"type":"tun","tag":"tun-in"}],
           "route": {
             "auto_detect_interface": true,
-            "rules": [{"domain_suffix":"video.example","outbound":"影音"}],
+            "rules": [
+              {"domain_suffix":"video.example","outbound":"影音"},
+              {"domain_suffix":"music.example","outbound":"日常"},
+              {"domain_suffix":"games.example","outbound":"新加坡"}
+            ],
             "final": "直连"
           },
           "endpoints": [{"type":"tailscale","tag":"家庭网络"}],
@@ -80,7 +88,7 @@ extension HomeViewModel {
           ]
         }
         """
-        let now = Int64(Date().timeIntervalSince1970)
+        let now: Int64 = 1_800_000_000
         let previewReport = HP_TailscaleReport.with { report in
             report.checkedAt = now - 40
             report.udp = true; report.ipv4 = true; report.ipv6 = true; report.mappingVaries = false
@@ -154,28 +162,46 @@ extension HomeViewModel {
                 HP_Group.with { $0.tag = "自动选择"; $0.type = "urltest"; $0.candidates = ["香港","新加坡","东京"]; $0.selected = "香港" },
                 HP_Group.with { $0.tag = "日常"; $0.type = "selector"; $0.candidates = ["自动选择","香港","直连"]; $0.selected = "自动选择" }
             ]
-            for i in 0..<6 {
+            let samples: [(device: Int, host: String, outbound: String)] = [
+                (0, "video.example", "东京"), (1, "photos.example", "直连"), (3, "music.example", "香港"),
+                (0, "cdn.video.example", "东京"), (6, "games.example", "新加坡"), (4, "printer.local", "直连"),
+                (1, "music.example", "香港"), (0, "video.example", "东京"), (0, "images.example", "东京"),
+                (3, "printer.local", "直连"), (0, "auth.example", "东京"), (1, "photos.example", "直连"),
+                (4, "music.example", "香港"), (0, "images.example", "东京"), (0, "video.example", "东京"),
+                (6, "games.example", "新加坡"), (1, "chat.example", "直连"), (0, "cdn.video.example", "东京"),
+                (3, "mail.example", "直连"), (1, "music.example", "香港")
+            ]
+            for (i, sample) in samples.enumerated() {
                 let flow = HP_Flow.with {
-                    $0.id = Int64(i+1); $0.source = state.devices[i%2].ipv4
-                    $0.domain = ["video.example","photos.example","music.example"][i%3]
-                    $0.destination = "203.0.113.\(i+1):443"; $0.network = i%3 == 0 ? "udp" : "tcp"
-                    $0.outbound = i%2 == 0 ? "东京" : "直连"
-                    if i%2 == 0 {
-                        $0.trace.rule.kind = i == 0 ? "exception" : "device"
-                        $0.trace.rule.mac = tv
-                        if i == 0 {
-                            $0.trace.rule.number = 1; $0.trace.rule.match = "domain_suffix"
-                            $0.trace.rule.value = "video.example"
-                        }
+                    $0.id = Int64(i+1); $0.source = state.devices[sample.device].ipv4
+                    $0.domain = sample.host; $0.outbound = sample.outbound
+                    $0.destination = sample.host == "printer.local" ? "192.168.1.129:631" : "203.0.113.\(i+1):443"
+                    $0.network = i%3 == 0 ? "udp" : "tcp"
+                    if sample.host.hasSuffix("video.example") || sample.host == "printer.local" {
+                        let index = sample.host == "printer.local" ? 1 : 0
+                        let rule = base.settings.rules[index]
+                        $0.trace.rule.kind = "exception"; $0.trace.rule.number = Int32(index + 1)
+                        $0.trace.rule.mac = rule.mac; $0.trace.rule.match = rule.kind; $0.trace.rule.value = rule.value
+                    } else if sample.device == 0 {
+                        $0.trace.rule.kind = "device"; $0.trace.rule.mac = tv
+                    } else if sample.outbound == "直连" {
+                        $0.trace.rule.kind = "default"
+                    } else {
+                        $0.trace.rule.kind = "profile"; $0.trace.rule.number = sample.outbound == "香港" ? 2 : 3
+                        $0.trace.rule.match = "domain_suffix"; $0.trace.rule.value = sample.host
+                    }
+                    if sample.outbound == "东京" {
                         $0.trace.hops = [HP_RouteHop.with {
                             $0.tag = "影音"; $0.selected = "东京"; $0.reason = "manual"; $0.type = "selector"
                         }]
-                        $0.trace.finalType = "socks"
-                    } else {
-                        $0.trace.rule.kind = "default"
-                        $0.trace.finalType = "direct"
+                    } else if sample.outbound == "香港" {
+                        $0.trace.hops = [
+                            HP_RouteHop.with { $0.tag = "日常"; $0.selected = "自动选择"; $0.reason = "default"; $0.type = "selector" },
+                            HP_RouteHop.with { $0.tag = "自动选择"; $0.selected = "香港"; $0.reason = "urltest"; $0.type = "urltest" }
+                        ]
                     }
-                    $0.active = i < 4; $0.startedAt = now - Int64(i*3)
+                    $0.trace.finalType = sample.outbound == "直连" ? "direct" : sample.outbound == "新加坡" ? "http" : "socks"
+                    $0.active = i < 18; $0.startedAt = now - Int64(i*3)
                     $0.downloadBytes = Int64(5721412/(i+1)); $0.uploadBytes = Int64(121459/(i+1))
                 }
                 state.traffic.connections.append(flow)

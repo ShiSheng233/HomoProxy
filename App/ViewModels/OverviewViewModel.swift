@@ -6,11 +6,47 @@ struct GatewayRate {
     let download: Double
 }
 
+struct RateStats: Equatable {
+    let peakDownload, peakUpload, averageDownload, averageUpload: Double
+}
+
 /// Counters come from the gateway. Reset the baseline when the worker restarts
 /// or the overview returns after a gap instead of plotting a misleading spike.
 struct RateHistory {
+    static let window: TimeInterval = 60
     private var previous: (time: TimeInterval, upload: Int64, download: Int64)?
-    private(set) var samples: [GatewayRate] = []
+    private(set) var samples: [GatewayRate]
+
+    init(samples: [GatewayRate] = []) {
+        self.samples = samples
+    }
+
+    func sample(nearest time: TimeInterval) -> GatewayRate? {
+        samples.min { abs($0.time - time) < abs($1.time - time) }
+    }
+
+    // The right edge is the latest sample even while the plot is still filling.
+    func sample(atFraction fraction: Double) -> GatewayRate? {
+        guard let last = samples.last, fraction.isFinite else { return nil }
+        return sample(nearest: last.time - (1 - fraction) * Self.window)
+    }
+
+    func stats(in range: ClosedRange<Double>? = nil) -> RateStats? {
+        guard let last = samples.last else { return nil }
+        let range = range ?? 0...1
+        var peakDown = 0.0, peakUp = 0.0, down = 0.0, up = 0.0, count = 0.0
+        for sample in samples {
+            let fraction = 1 - (last.time - sample.time) / Self.window
+            guard range.contains(fraction) else { continue }
+            peakDown = max(peakDown, sample.download)
+            peakUp = max(peakUp, sample.upload)
+            down += sample.download
+            up += sample.upload
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        return RateStats(peakDownload: peakDown, peakUpload: peakUp, averageDownload: down / count, averageUpload: up / count)
+    }
 
     mutating func update(_ traffic: HP_Traffic, live: Bool, sampleTime: TimeInterval) {
         guard live else {
@@ -33,7 +69,7 @@ struct RateHistory {
                 let rate = GatewayRate(time: now, upload: Double(up - previous.upload) / interval,
                                        download: Double(down - previous.download) / interval)
                 samples.append(rate)
-                samples.removeAll { now - $0.time > 60 }
+                samples.removeAll { now - $0.time > Self.window }
             }
         }
         previous = (now, up, down)

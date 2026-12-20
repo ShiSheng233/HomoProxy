@@ -63,11 +63,14 @@ struct TraceViewModel {
             return Step(name: hop.tag.isEmpty ? "策略组" : hop.tag,
                         selected: hop.selected.isEmpty ? "未记录" : hop.selected, reason: reason)
         }
-        if trace.finalType == "direct" {
-            final = ["","direct","直连"].contains(flow.outbound) ? "直连" : "\(flow.outbound)（直连）"
-        } else {
-            final = flow.outbound.isEmpty ? "未记录" : flow.outbound
+        final = Self.finalOutbound(flow)
+    }
+
+    static func finalOutbound(_ flow: HP_Flow) -> String {
+        if flow.trace.finalType == "direct" {
+            return ["","direct","直连"].contains(flow.outbound) ? "直连" : "\(flow.outbound)（直连）"
         }
+        return flow.outbound.isEmpty ? "未记录" : flow.outbound
     }
 
     var searchKeys: [String] {

@@ -1,6 +1,8 @@
 name: HomoProxy
 options:
   bundleIdPrefix: dev.shisheng
+  xcodeVersion: "27.3"
+  developmentLanguage: zh_CN
   deploymentTarget:
     macOS: "26.0"
   createIntermediateGroups: true
@@ -10,10 +12,14 @@ configFiles:
   Release: Configs/Signing.xcconfig
 settings:
   base:
+    # The embedded Go gateway and the Homebrew package are arm64-only.
     ARCHS: arm64
     SWIFT_VERSION: "5.0"
     MACOSX_DEPLOYMENT_TARGET: "26.0"
+    DEAD_CODE_STRIPPING: YES
     ENABLE_HARDENED_RUNTIME: YES
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     CURRENT_PROJECT_VERSION: 1
     MARKETING_VERSION: "0.1.0"
@@ -83,7 +89,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shisheng.homoproxy
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Configs/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: HomoProxy
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
     postBuildScripts:
       - name: Embed gateway service

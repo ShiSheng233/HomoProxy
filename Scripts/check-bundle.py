@@ -67,6 +67,10 @@ info = plist(contents / "Info.plist")
 plugin = plist(extension / "Info.plist")
 launch = plist(contents / "Library/LaunchDaemons" / (daemon_id + ".plist"))
 check(info["CFBundleIdentifier"] == bundle_id and info["CFBundlePackageType"] == "APPL", "主程序标识错误")
+check(info.get("CFBundleDisplayName") == "HomoProxy", "应用显示名称错误")
+check(info.get("LSApplicationCategoryType") == "public.app-category.utilities", "应用分类错误")
+check(info.get("CFBundleDevelopmentRegion") == plugin.get("CFBundleDevelopmentRegion") == "zh_CN",
+      "应用或扩展的默认语言错误")
 check(plugin["CFBundleIdentifier"] == target_id and plugin["CFBundlePackageType"] == "SYSX", "扩展标识错误")
 for field in ("CFBundleVersion", "CFBundleShortVersionString", "LSMinimumSystemVersion"):
     check(info[field] == plugin[field], f"版本不一致 {field}")

@@ -16,7 +16,9 @@ cd Gateway
 # access to sing-box's own Taildrop inbox, independent of Tailscale's tag.
 tags=with_gvisor,with_quic,with_utls,with_wireguard,with_tailscale,ts_omit_taildrop,ts_omit_logtail,ts_omit_portmapper,ts_omit_ssh,ts_omit_debug,ts_omit_drive,ts_omit_relayserver,ts_omit_webclient,with_naive_outbound
 case "$1" in
-    service) go build -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.10" -p 5 -mod=readonly -trimpath -tags "$tags" -o "$out/homoproxyd" ./cmd/homoproxyd ;;
+    # Several cgo packages each request libbsm, libobjc and libresolv. The
+    # result is correct; Apple's linker only warns about the repeats.
+    service) go build -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.10 -extldflags=-Wl,-no_warn_duplicate_libraries" -p 5 -mod=readonly -trimpath -tags "$tags" -o "$out/homoproxyd" ./cmd/homoproxyd ;;
     test) go test -p 5 -mod=readonly -tags "$tags" -count=1 -timeout=120s ./... ;;
     race) python3 -IB ../Scripts/test-race.py -p 5 -tags "$tags" -count=1 -timeout=180s ./... ;;
     contract) go test -p 5 -mod=readonly -tags "$tags" -run '^TestSwiftControlContract$' -count=1 ./internal/wire ;;

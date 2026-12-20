@@ -231,7 +231,7 @@ extension NSApplication {
         guard let window = host.window, !window.isVisible else { throw Validation.message("需要离屏预览窗口。") }
         window.isRestorable = false
         window.appearance = theme
-        window.setContentSize(NSSize(width: 1056, height: 668))
+        window.setContentSize(NSSize(width: 1056, height: 770))
         host.show(.overview)
         settle(window)
         var index = 0
@@ -317,31 +317,29 @@ extension NSApplication {
             try motion(in: dir)
             return
         }
-        let pages:[(Page,String)] = [
-            (.overview,"01-overview"),(.devices,"02-devices"),(.connections,"03-connections"),
-            (.gateway,"05-gateway"),(.profile,"06-profile"),(.rules,"07-rules"),(.logs,"08-diagnostics")
+        let pages:[(Page,PreviewState,String)] = [
+            (.overview,.ready,"01-overview"),(.devices,.ready,"02-devices"),(.connections,.ready,"03-connections"),
+            (.gateway,.ready,"05-gateway"),(.profile,.ready,"06-profile"),(.rules,.ready,"07-rules"),
+            (.logs,.conflict,"08-diagnostics"),(.overview,.conflict,"12-conflict"),(.overview,.inactive,"13-inactive")
         ]
         for dark in [false,true] {
             let appearance = NSAppearance(named:dark ? .darkAqua : .aqua)!
             let suffix = dark ? "-dark" : ""
             app.appearance = appearance
             try verifyPageTints(appearance)
-            for (page,name) in pages {
+            for (page,scene,name) in pages {
                 try autoreleasepool {
-                    let vm = HomeViewModel.preview(page == .logs ? .conflict : .ready)
+                    let vm = HomeViewModel.preview(scene)
                     let host = MainWindow(model:vm)
                     guard let window=host.window, let content=window.contentView else { throw Validation.message("主窗口不可用。") }
                     window.appearance = appearance
                     window.isRestorable = false
-                    let heights: [Page:CGFloat] = [.overview:606,.devices:668,.connections:602,.gateway:570,.profile:666,.rules:556,.logs:572]
+                    let heights: [Page:CGFloat] = [.overview:scene == .conflict ? 764 : 700,.devices:770,.connections:602,.gateway:570,.profile:666,.rules:556,.logs:572]
                     window.setContentSize(NSSize(width:1056,height:heights[page] ?? 680))
                     host.show(page)
                     settle(window)
                     precondition(!window.isVisible)
                     try export(content.superview ?? content,into:dir,name:name+suffix)
-                    if page == .connections || page == .devices {
-                        try verifyListLayout(window,page:page)
-                    }
                     if page == .connections {
                         let sheet = TracePanel(vm.status.traffic.connections[0])
                         let holder = NSWindow(contentViewController:sheet)
@@ -350,6 +348,38 @@ extension NSApplication {
                         holder.setContentSize(sheet.preferredContentSize)
                         settle(holder)
                         try export(sheet.view.superview ?? sheet.view,into:dir,name:"04-trace"+suffix,scale:2)
+                    }
+                    if page == .overview && scene == .ready {
+                        ToastCenter.shared.place("已保存网关设置", in: ToastCenter.shared.host ?? content)
+                        settle(window)
+                        try export(content.superview ?? content, into: dir, name: "11-toast" + suffix)
+                    }
+                    if page == .profile {
+                        let sheet = ProfileScreen(vm) { _ in }
+                        sheet.usesWindowCanvas = true
+                        sheet.preferredContentSize = NSSize(width: 720, height: 600)
+                        let holder = NSWindow(contentViewController: sheet)
+                        holder.appearance = appearance
+                        holder.styleMask = [.borderless]
+                        holder.setContentSize(NSSize(width: 720, height: 600))
+                        settle(holder)
+                        try export(sheet.view.superview ?? sheet.view, into: dir, name: "09-profile-sheet" + suffix)
+                    }
+                    if page == .devices {
+                        guard let devices = host.visibleScreen as? DevicesScreen,
+                              let device = vm.devices.first(where: { vm.settings.devices[$0.mac]?.icon == "appletv" }) else {
+                            throw Validation.message("设备设置缺少模拟设备。")
+                        }
+                        let form = devices.settingsSheet(for:device)
+                        let holder = NSWindow(contentViewController: form)
+                        holder.appearance = appearance
+                        holder.styleMask = [.borderless]
+                        holder.setContentSize(form.preferredContentSize)
+                        settle(holder)
+                        try export(form.view.superview ?? form.view, into: dir, name: "10-form" + suffix, scale: 2)
+                    }
+                    if page == .connections || page == .devices {
+                        try verifyListLayout(window,page:page)
                     }
                     if page == .gateway {
                         let editor = GatewayEditor(model: vm)

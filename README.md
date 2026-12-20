@@ -63,6 +63,8 @@ Mac 本机不会被当作家庭设备接管。IPv6 前缀仍由主路由器提�
 
 需要包含 macOS 26 SDK 的 Xcode、XcodeGen 和 Go 1.26 或更高版本。Xcode 工程由 [project.yml](project.yml) 生成。签名信息按 [本机配置示例](Configs/Signing.xcconfig.example) 写入忽略提交的 `Configs/Signing.local.xcconfig`。
 
+Debug 由 Xcode 自动选择开发证书。Release 和 Archive 使用 Developer ID 发布证书。请为主应用和网络扩展分别安装发布描述文件，并在本机配置中填写对应名称。
+
 | 命令 | 用途 |
 | --- | --- |
 | `make generate` | 生成 Xcode 工程和图标 |

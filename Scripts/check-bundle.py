@@ -1,4 +1,5 @@
 """Static checks only: never execute an app, daemon, system extension or launchctl."""
+import json
 import pathlib
 import plistlib
 import re
@@ -86,6 +87,10 @@ for binary in (contents / "MacOS" / info["CFBundleExecutable"],
                app / launch["BundleProgram"], extension / "MacOS" / plugin["CFBundleExecutable"]):
     validate_macho(binary)
 validate_forwarder(extension / "MacOS" / plugin["CFBundleExecutable"])
+check(info.get("CFBundleIconName") == "AppIcon", "主应用未指定 AppIcon")
+assets = json.loads(subprocess.check_output(["/usr/bin/assetutil", "--info", contents / "Resources/Assets.car"]))
+check(any(item.get("Name") == "AppIcon" and item.get("AssetType") == "IconImageStack" for item in assets),
+      "应用中缺少 Icon Composer 分层图标")
 for asset in ("vendors.tsv", "AppIcon.icns", "ThirdPartyNotices.txt"):
     check((contents / "Resources" / asset).stat().st_size > 10000, f"缺少资源 {asset}")
 check((contents / "Resources" / "ThirdPartyNotices.txt").read_bytes() ==

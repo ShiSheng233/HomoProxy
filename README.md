@@ -65,9 +65,11 @@ Mac 本机不会被当作家庭设备接管。IPv6 前缀仍由主路由器提�
 
 Debug 由 Xcode 自动选择开发证书。Release 和 Archive 使用 Developer ID 发布证书。请为主应用和网络扩展分别安装发布描述文件，并在本机配置中填写对应名称。
 
+应用图标可用 Icon Composer 打开 [AppIcon.icon](Resources/AppIcon.icon) 编辑。Xcode 在构建时生成各尺寸的图标。
+
 | 命令 | 用途 |
 | --- | --- |
-| `make generate` | 生成 Xcode 工程和图标 |
+| `make generate` | 生成 Xcode 工程 |
 | `make check` | 运行模型、模拟数据包、用户操作、通信、并发和打包检查，并构建未签名的 Debug 版本 |
 | `make release-check` | 构建未签名的 Release 版本并检查应用包 |
 | `make preview-check` | 模拟编译 AppKit 的 Xcode 预览 |

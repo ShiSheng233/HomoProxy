@@ -1,0 +1,147 @@
+{
+  "color-space-for-untagged-svg-colors" : "display-p3",
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "srgb:1.00000,0.66000,0.11000,1.00000",
+          "srgb:0.81500,0.09000,0.07000,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.16,
+            "y" : 0.03
+          },
+          "stop" : {
+            "x" : 0.92,
+            "y" : 0.93
+          }
+        }
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.22000,0.17400,0.17800,1.00000",
+          "srgb:0.06200,0.05200,0.06300,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:1.00000,0.93800,0.82500,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,0.89000,0.54700,1.00000",
+                  "srgb:1.00000,0.47500,0.09400,1.00000"
+                ]
+              }
+            }
+          ],
+          "glass" : true,
+          "image-name" : "Left.svg",
+          "name" : "Left"
+        },
+        {
+          "fill-specializations" : [
+            {
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:1.00000,0.93800,0.82500,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,0.89000,0.54700,1.00000",
+                  "srgb:1.00000,0.47500,0.09400,1.00000"
+                ]
+              }
+            }
+          ],
+          "glass" : true,
+          "image-name" : "Right.svg",
+          "name" : "Right"
+        }
+      ],
+      "name" : "Endpoints",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.42
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,0.98000,0.89600,1.00000",
+                  "srgb:1.00000,0.79000,0.52600,1.00000"
+                ],
+                "orientation" : {
+                  "start" : {"x" : 0.5, "y" : 0.31},
+                  "stop" : {"x" : 0.5, "y" : 0.69}
+                }
+              }
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "srgb:1.00000,0.57400,0.09600,1.00000",
+                  "srgb:1.00000,0.22800,0.01500,1.00000"
+                ],
+                "orientation" : {
+                  "start" : {"x" : 0.5, "y" : 0.31},
+                  "stop" : {"x" : 0.5, "y" : 0.69}
+                }
+              }
+            }
+          ],
+          "glass" : true,
+          "image-name" : "Route.svg",
+          "name" : "Route"
+        }
+      ],
+      "name" : "Connection",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.31
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.14
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

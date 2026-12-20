@@ -11,14 +11,10 @@ export GOMODCACHE := $(CURDIR)/.cache/go-mod
 export GOCACHE := $(CURDIR)/.cache/go-build
 export GOPATH := $(CURDIR)/.cache/go
 .PHONY: generate build
-generate: Resources/AppIcon.icns
+generate:
 	xcodegen generate --spec project.yml
 	mkdir -p "$(SWIFT_RESOLVED)"
 	cp Configs/Package.resolved "$(SWIFT_RESOLVED)/Package.resolved"
-Resources/AppIcon.icns: Scripts/icon.swift
-	mkdir -p "$(BUILD)" Resources .cache
-	xcrun swift -module-cache-path "$(SWIFT_MODULECACHE_PATH)" $< "$(BUILD)/AppIcon.iconset"
-	iconutil -c icns -o "$@" "$(BUILD)/AppIcon.iconset"
 build: generate
 	$(XCODE) -configuration Debug -onlyUsePackageVersionsFromResolvedFile -jobs 5 CODE_SIGNING_ALLOWED=NO build
 	python3 -IB Scripts/check-bundle.py "$(BUILD)/DerivedData/Build/Products/Debug/HomoProxy.app"

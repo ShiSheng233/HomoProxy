@@ -18,7 +18,7 @@ tags=with_gvisor,with_quic,with_utls,with_wireguard,with_tailscale,ts_omit_taild
 case "$1" in
     service) go build -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.10" -p 5 -mod=readonly -trimpath -tags "$tags" -o "$out/homoproxyd" ./cmd/homoproxyd ;;
     test) go test -p 5 -mod=readonly -tags "$tags" -count=1 -timeout=120s ./... ;;
-    race) go test -p 5 -mod=readonly -race -tags "$tags" -count=1 -timeout=180s ./... ;;
+    race) python3 -IB ../Scripts/test-race.py -p 5 -tags "$tags" -count=1 -timeout=180s ./... ;;
     contract) go test -p 5 -mod=readonly -tags "$tags" -run '^TestSwiftControlContract$' -count=1 ./internal/wire ;;
     vet) go vet -p 5 -mod=readonly -tags "$tags" ./... ;;
     *) exit 2 ;;

@@ -4,7 +4,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
@@ -21,38 +20,6 @@ import (
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/service"
 )
-
-// sing-box starts its 300 ms sniff deadline before the simulated TCP
-// handshake finishes. Race instrumentation can consume that window before
-// the HTTP Host header arrives. Only this fixture needs a longer deadline.
-func coexistenceConfig(t *testing.T, compiled string) string {
-	t.Helper()
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(compiled), &doc); err != nil {
-		t.Fatal(err)
-	}
-	route, _ := doc["route"].(map[string]any)
-	rules, _ := route["rules"].([]any)
-	var sniff map[string]any
-	for _, raw := range rules {
-		rule, _ := raw.(map[string]any)
-		if rule["action"] == "sniff" {
-			if sniff != nil {
-				t.Fatal("expected a single sniff action in the coexistence fixture")
-			}
-			sniff = rule
-		}
-	}
-	if sniff == nil {
-		t.Fatal("missing sniff action in the compiled profile")
-	}
-	sniff["timeout"] = "2s"
-	data, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
 
 // Send authenticated Mac and household traffic into one running core. The
 // only protocol registrations in this fixture are a local TUN
@@ -108,7 +75,7 @@ func TestCompiledHouseholdAndMacTogether(t *testing.T) {
 		if len(book.LocalSources) != 2 || book.LocalSources[0] != "172.19.0.1" || book.LocalSources[1] != "fdfe:dcba:9876::1" {
 			t.Fatal("local sources missing from the shared profile")
 		}
-		if err = home.StartTraced(coexistenceConfig(t, config), book); err != nil {
+		if err = home.StartTraced(config, book); err != nil {
 			t.Fatal(err)
 		}
 	}

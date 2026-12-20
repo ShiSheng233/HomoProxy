@@ -125,7 +125,7 @@ import UserNotifications
     @objc private func toggleDevice(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         NSApp.activate()
-        model.run { UI.message(try await self.model.toggleDevice(id)) }
+        model.run { UI.done(try await self.model.toggleDevice(id)) }
     }
 
     @objc private func selectNode(_ sender: NSMenuItem) {
@@ -215,7 +215,12 @@ import UserNotifications
         for (title, action, key) in [("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),("拷贝","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "查找", action: #selector(MainWindow.focusSearch(_:)), keyEquivalent: "f")
         let view = submenu("显示")
+        let sidebar = view.addItem(withTitle: "显示边栏", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
+        sidebar.keyEquivalentModifierMask = [.command, .control]
+        view.addItem(.separator())
         for (i,page) in Page.allCases.enumerated() { addPage(page, to: view, key: String(i+1)) }
         _ = submenu("服务", menu: serviceMenu)
         serviceMenu.delegate = self

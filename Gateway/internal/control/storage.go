@@ -114,7 +114,11 @@ func (s Storage) loadProfile() (serviceState, *pb.Change, error) {
 	if err := proto.Unmarshal(stored.Profile, &value); err != nil || value.Config == nil || value.Revision < 1 || stored.Owner == 0 {
 		return stored, nil, errors.New("invalid saved settings")
 	}
-	if _, err := parseSettings(value.Config, placeholderMAC(value.Config), stored.DHCP); err != nil {
+	if value.LocalOnly {
+		if !validLocalOnly(value.Config) || stored.Enabled || stored.DHCP {
+			return stored, nil, errors.New("invalid standalone settings")
+		}
+	} else if _, err := parseSettings(value.Config, placeholderMAC(value.Config), stored.DHCP); err != nil {
 		return stored, nil, err
 	}
 	// A stale "enabled" bit by itself cannot restart a DHCP responder.

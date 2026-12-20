@@ -51,7 +51,7 @@ func TestRPCManagedGatewayUsesDynamicRulesButMacDoesNot(t *testing.T) {
 		t.Fatal("configured device did not become a live neighbor on the original worker")
 	}
 	local, err := f.client.LocalProfile(f.ctx, &pb.Empty{})
-	if err != nil || len(local.GetBook().GetNeighbors()) != 0 || strings.Contains(local.Config, rpcDevice) ||
+	if err != nil || len(local.GetTicket()) != 32 || strings.Contains(local.Config, rpcDevice) ||
 		strings.Contains(local.Config, `"find_neighbor":true`) {
 		t.Fatal("LAN identities leaked into the Mac's local profile")
 	}

@@ -46,6 +46,9 @@ func linkEpoch(ports []vmbridge.Interface) string {
 	var facts []string
 	for _, p := range ports {
 		facts = append(facts, fmt.Sprintf("%s|%s|%s|%t|%t", p.Name, strings.ToLower(p.MAC), p.Kind, p.Up, p.Running))
+		if p.Primary {
+			facts = append(facts, p.Name+"|primary|"+p.PrimaryIPv4+"|"+strings.Join(p.DNS, ","))
+		}
 		for _, addresses := range [][]string{p.IPv4, p.IPv6} {
 			for _, raw := range addresses {
 				// Preserve the actual address and prefix length: a rotation
@@ -180,9 +183,11 @@ func (s *session) refreshInput(next profile.Input) {
 		return
 	}
 	if err := s.update(s.change, s.owners(), false); err != nil {
-		s.current.active.Store(false)
-		_ = s.current.Close()
-		s.current = nil
+		if s.current != nil {
+			s.current.active.Store(false)
+			_ = s.current.Close()
+			s.current = nil
+		}
 		s.fault = "本机网络地址已变化，请检查代理和 DNS 设置"
 		s.retryAt = s.plat.now().Add(10 * time.Second)
 	}

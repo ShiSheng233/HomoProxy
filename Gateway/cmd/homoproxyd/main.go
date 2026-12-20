@@ -13,6 +13,7 @@ import (
 
 	pb "dev.shisheng.homoproxy/gateway/api/control"
 	"dev.shisheng.homoproxy/gateway/internal/control"
+	"dev.shisheng.homoproxy/gateway/internal/localpipe"
 	"dev.shisheng.homoproxy/gateway/internal/peerauth"
 	"dev.shisheng.homoproxy/gateway/internal/worker"
 	"google.golang.org/grpc"
@@ -89,6 +90,13 @@ func serve() error {
 		return err
 	}
 	defer socket.Close()
+	// The Mac provider is optional. A missing or incorrectly signed
+	// extension must not interrupt the household's DHCP service.
+	if packets, err := localpipe.Listen(controller.ServeLocal); err == nil {
+		defer packets.Close()
+	} else {
+		controller.DisableLocal()
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	opts := append(peerauth.Options(), grpc.MaxRecvMsgSize(4<<20), grpc.MaxSendMsgSize(12<<20),

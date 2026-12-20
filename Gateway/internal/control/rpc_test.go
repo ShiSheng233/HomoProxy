@@ -42,8 +42,8 @@ func TestRPCGatewayLifecycle(t *testing.T) {
 	draft := rpcDraft()
 	s := f.apply(draft)
 	if s.Revision != 1 || s.Running || s.DhcpEnabled || !proto.Equal(s.Config, draft.Config) ||
-		f.lab.checks.Load() != 2 || f.lab.workers.Load() != 0 || f.lab.opens.Load() != 0 {
-		t.Fatal("applying must validate both profiles without starting a gateway")
+		f.lab.checks.Load() != 1 || f.lab.workers.Load() != 0 || f.lab.opens.Load() != 0 {
+		t.Fatal("applying must validate the shared profile without starting a gateway")
 	}
 	if strings.Contains(s.String(), rpcSecret) {
 		t.Fatal("profile appeared in public status or event history")
@@ -53,12 +53,12 @@ func TestRPCGatewayLifecycle(t *testing.T) {
 	_, err = f.client.SetState(f.ctx, &pb.Action{Operation: pb.Action_START, Revision: 0})
 	rpcRequireCode(t, err, codes.Aborted)
 	draft.Revision = s.Revision
-	if again := f.apply(draft); again.Revision != 1 || f.lab.checks.Load() != 2 {
+	if again := f.apply(draft); again.Revision != 1 || f.lab.checks.Load() != 1 {
 		t.Fatal("identical apply should not consume another revision or repeat validation")
 	}
 	local, err := f.client.LocalProfile(f.ctx, &pb.Empty{})
 	if err != nil || local.Revision != 1 || local.Lan != "192.168.70.0/23" ||
-		!strings.Contains(local.Config, "172.19.0.1/30") || !strings.Contains(local.Config, rpcSecret) {
+		!strings.Contains(local.Config, "172.19.0.1/30") || strings.Contains(local.Config, rpcSecret) || len(local.Ticket) != 32 {
 		t.Fatal("authorized local profile did not contain its isolated tunnel configuration")
 	}
 	_, err = f.client.SetState(f.ctx, &pb.Action{Operation: pb.Action_ENABLE_DHCP, Confirmed: true, Revision: 1})
@@ -151,7 +151,7 @@ func TestRPCOwnerAndWatchRevocation(t *testing.T) {
 	_, err = stream.Recv()
 	rpcRequireCode(t, err, codes.PermissionDenied)
 	f.lab.uid.Store(rpcOwner)
-	if after := f.inspect(); !proto.Equal(after, current) || f.lab.opens.Load() != 0 || f.lab.checks.Load() != 2 {
+	if after := f.inspect(); !proto.Equal(after, current) || f.lab.opens.Load() != 0 || f.lab.checks.Load() != 1 {
 		t.Fatal("unauthorized calls changed state, opened a port or invoked the verifier")
 	}
 }
@@ -289,7 +289,7 @@ func TestRPCFailedChangesPreserveActiveConfiguration(t *testing.T) {
 			t.Fatal("failed apply changed the live configuration or leaked the profile")
 		}
 		local, err := f.client.LocalProfile(f.ctx, &pb.Empty{})
-		if err != nil || !strings.Contains(local.Config, `"final":"direct"`) {
+		if err != nil || strings.Contains(local.Config, "outbounds") || len(local.Ticket) != 32 || local.Revision != before.Revision {
 			t.Fatal("failed change affected Mac configuration")
 		}
 		st, saved, err := f.service.store.loadProfile()
@@ -303,7 +303,7 @@ func TestRPCFailedChangesPreserveActiveConfiguration(t *testing.T) {
 		func(c *pb.Change) { c.Config.Vm = "192.168.70.4" },
 		func(c *pb.Change) { c.Config.Excluded = []string{c.Config.Devices[rpcDevice].Fixed} },
 		func(c *pb.Change) { c.Config.Devices[rpcDevice].Outbound = "missing" },
-		func(c *pb.Change) { c.SingBox = `{"outbounds":[]}` },
+		func(c *pb.Change) { c.SingBox = `{"outbounds":[],"route":{"final":"missing"}}` },
 	} {
 		invalid := proto.CloneOf(next)
 		alter(invalid)
@@ -334,11 +334,11 @@ func TestRPCFailedChangesPreserveActiveConfiguration(t *testing.T) {
 	unchanged()
 	after := f.apply(next)
 	if after.Revision != before.Revision+1 || after.Config.LeaseHours != 4 || !after.DhcpReady ||
-		after.Traffic.GetCurrentNode() != "alternate" || f.lab.workers.Load() != 1 || first.running.Load() {
+		after.Traffic.GetCurrentNode() != "alternate" || f.lab.workers.Load() != 1 || !first.running.Load() || f.lab.current.Load() != first {
 		t.Fatal("a valid update could not replace the prior profile after rollback")
 	}
 	local, err := f.client.LocalProfile(f.ctx, &pb.Empty{})
-	if err != nil || !strings.Contains(local.Config, `"final":"alternate"`) {
+	if err != nil || strings.Contains(local.Config, "outbounds") || len(local.Ticket) != 32 || local.Revision != after.Revision {
 		t.Fatal("successful change not reflected in the Mac profile")
 	}
 }

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -78,6 +79,7 @@ func (l *rpcLink) Close() error {
 }
 
 type rpcWorker struct {
+	write   func([]byte) error
 	lab     *rpcLab
 	done    chan struct{}
 	once    sync.Once
@@ -95,7 +97,7 @@ func (w *rpcWorker) Check(config string) error {
 	return nil
 }
 func (w *rpcWorker) StartTraced(config string, book *api.RouteBook) error {
-	if book == nil || len(book.Rules) < 2 {
+	if book == nil || len(book.LocalSources) != 2 {
 		return errors.New("missing rule index")
 	}
 	if w.lab.rejectStart.Load() || !strings.Contains(config, `"default_interface":"en8"`) {
@@ -110,8 +112,16 @@ func (w *rpcWorker) StartTraced(config string, book *api.RouteBook) error {
 	w.lab.current.Store(w)
 	return nil
 }
-func (*rpcWorker) Input([]byte) error { return nil }
+func (w *rpcWorker) Input(p []byte) error {
+	if w.lab.capture != nil {
+		w.lab.capture <- bytes.Clone(p)
+	}
+	return nil
+}
 func (w *rpcWorker) Snapshot() *api.Traffic {
+	if traffic := w.lab.traffic.Load(); traffic != nil {
+		return proto.CloneOf(traffic)
+	}
 	return &api.Traffic{Running: w.running.Load(), UploadBytes: 1234, CurrentNode: w.node}
 }
 func (w *rpcWorker) Close() error {
@@ -125,6 +135,8 @@ func (w *rpcWorker) Close() error {
 func (w *rpcWorker) Done() <-chan struct{} { return w.done }
 
 type rpcLab struct {
+	capture     chan []byte
+	traffic     atomic.Pointer[api.Traffic]
 	unix        atomic.Int64
 	uid         atomic.Uint32
 	denied      atomic.Bool
@@ -168,9 +180,9 @@ func (l *rpcLab) platform() platform {
 			l.link.Store(v)
 			return v, nil
 		},
-		worker: func(func([]byte) error) (process, error) {
+		worker: func(write func([]byte) error) (process, error) {
 			l.workers.Add(1)
-			return &rpcWorker{lab: l, done: make(chan struct{})}, nil
+			return &rpcWorker{lab: l, write: write, done: make(chan struct{})}, nil
 		},
 	}
 }

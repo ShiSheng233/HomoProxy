@@ -29,6 +29,10 @@ type Server struct {
 	state             serviceState
 	change            *pb.Change
 	live              *session
+	solo              *session // the same worker, while no VM is attached
+	client            *macClient
+	grant             *macGrant
+	localUnavailable  bool
 	ports             []vmbridge.Interface
 	epoch             string
 	lastScan, retryAt time.Time
@@ -103,9 +107,13 @@ func (s *Server) scan(force bool) error {
 		err = inventoryProblem(err)
 		s.scanFault = err.Error()
 	}
+	previousEpoch := s.epoch
 	s.ports = ports
 	s.epoch = linkEpoch(ports)
 	s.lastScan = now
+	if s.client != nil && (err != nil || s.epoch != previousEpoch) {
+		s.checkLocalAddresses()
+	}
 	if s.live != nil {
 		if err == nil {
 			err = s.live.protect(ports)
@@ -118,6 +126,9 @@ func (s *Server) scan(force bool) error {
 }
 
 func (s *Server) start() error {
+	if s.change.LocalOnly {
+		return errors.New("请先设置家庭网关")
+	}
 	if err := s.scan(true); err != nil {
 		return err
 	}
@@ -133,9 +144,13 @@ func (s *Server) start() error {
 	if err != nil {
 		return errors.New("无法读取已保存的租约")
 	}
-	instance, err := openSession(s.platform, s.change, s.state.DHCP, leases, func(v lan.State) error { return s.store.write(key, v) })
+	instance, err := openSession(s.platform, s.change, s.state.DHCP, leases, func(v lan.State) error { return s.store.write(key, v) }, s.solo)
 	if err != nil {
 		return err
+	}
+	if s.solo != nil {
+		s.solo.stop()
+		s.solo = nil
 	}
 	s.live = instance
 	s.failure = ""
@@ -145,6 +160,10 @@ func (s *Server) start() error {
 
 func (s *Server) stop() {
 	if s.live != nil {
+		if !s.closing && s.client != nil {
+			s.solo = s.soloSession(s.change)
+			s.solo.adopt(s.live)
+		}
 		s.live.stop()
 		s.live = nil
 	}
@@ -174,6 +193,9 @@ func (s *Server) maintain() {
 		return
 	}
 	now := s.platform.now()
+	if s.solo != nil {
+		s.maintainLocal()
+	}
 	if s.live != nil {
 		// Refresh the host's physical identities on the service clock,
 		// independently of UI polling and the idle inventory cache.
@@ -218,14 +240,14 @@ func (s *Server) maintain() {
 		if reason := health(s.live.lan.Status(now), s.state.DHCP); reason != "" {
 			fault = reason
 		}
-		if fault == "" && s.live.coreMu.TryLock() {
-			if s.live.fault != "" {
-				fault = s.live.fault
-			} else if s.live.current != nil {
-				fault = proxyIssue(s.live.current.Snapshot())
-			}
-			s.live.coreMu.Unlock()
+	}
+	if active := s.packetSession(); active != nil && fault == "" && active.coreMu.TryLock() {
+		if active.fault != "" {
+			fault = active.fault
+		} else if active.current != nil {
+			fault = proxyIssue(active.current.Snapshot())
 		}
+		active.coreMu.Unlock()
 	}
 	if s.observed != fault {
 		if fault != "" {
@@ -253,6 +275,8 @@ func (s *Server) Close() {
 		return
 	}
 	s.closing = true
+	s.grant = nil
+	s.releaseLocal()
 	s.stop()
 	if s.state.Owner != 0 {
 		s.record("info", "系统", "家庭服务进程正常退出")
@@ -272,6 +296,9 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	}
 	change := proto.CloneOf(in)
 	cfg := change.Config
+	if change.LocalOnly && (!validLocalOnly(cfg) || s.state.Enabled || s.state.DHCP) {
+		return nil, bad("请先停止家庭服务并检查家庭网关设置")
+	}
 	if s.live != nil && !sameLink(s.change.Config, cfg) {
 		return nil, bad("请先停止家庭服务，再更换网段或网关地址")
 	}
@@ -290,37 +317,39 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	if s.live != nil {
 		mac = s.live.link.MAC()
 	}
-	if _, err := parseSettings(cfg, mac, false); err != nil {
+	effective := change
+	if change.LocalOnly {
+		effective, _, err = resolveLocal(change, s.ports)
+		if err != nil {
+			return nil, bad(err.Error())
+		}
+	} else if _, err := parseSettings(cfg, mac, false); err != nil {
 		return nil, bad("网络地址或设备保留设置有误")
 	}
-	input := s.localInput(cfg)
-	local, err := profile.Build(cfg, change.SingBox, input)
-	if err != nil {
-		return nil, bad(sanitized(err.Error()))
-	}
-	input.Local = false
-	input.DynamicNeighbors = true
+	input := managedInput(effective, s.localInput(effective.Config))
 	// Offline gateway validation needs a temporary ULA. A real session
 	// always compiles again using the address of the actual VM interface.
-	if cfg.Ipv6 {
+	if effective.Config.Ipv6 && s.live == nil {
 		input.DNS6 = lan.DNS6(mac)
 	}
 	if s.live != nil {
 		input.MTU = s.live.link.MTU()
 	}
-	gateway, err := profile.Build(cfg, change.SingBox, input)
+	gateway, err := profile.Build(effective.Config, change.SingBox, input)
 	if err != nil {
 		return nil, bad(sanitized(err.Error()))
 	}
-	verifier, err := s.platform.worker(func([]byte) error { return nil })
-	if err != nil {
-		return nil, bad("无法启动配置检查进程")
+	if active := s.packetSession(); active != nil {
+		active.coreMu.Lock()
+		if active.current != nil {
+			err = active.current.Check(gateway)
+		} else {
+			err = s.checkConfig(gateway)
+		}
+		active.coreMu.Unlock()
+	} else {
+		err = s.checkConfig(gateway)
 	}
-	err = verifier.Check(local)
-	if err == nil {
-		err = verifier.Check(gateway)
-	}
-	_ = verifier.Close()
 	if err != nil {
 		return nil, bad("sing-box 未通过配置检查")
 	}
@@ -334,6 +363,15 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 		if err := rejectHostClient(cfg, physicalHost(s.ports)); err != nil {
 			return nil, bad(err.Error())
 		}
+		if change.LocalOnly || s.solo != nil {
+			latest, _, err := resolveLocal(change, s.ports)
+			if err != nil {
+				return nil, bad(err.Error())
+			}
+			if !proto.Equal(latest, effective) {
+				return nil, stale()
+			}
+		}
 	}
 	old, oldChange := s.state, s.change
 	if !sameLink(oldChange.Config, cfg) {
@@ -341,8 +379,12 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 		s.state.Enabled = false
 	}
 	change.Revision++
-	if s.live != nil {
-		if err := s.live.configure(change, s.state.DHCP); err != nil {
+	effective.Revision = change.Revision
+	var previousRuntime *pb.Change
+	if active := s.packetSession(); active != nil {
+		previousRuntime = active.change
+		if err := active.configure(effective, s.state.DHCP); err != nil {
+			s.state = old
 			return nil, bad(sanitized(err.Error()))
 		}
 	}
@@ -352,13 +394,23 @@ func (s *Server) Apply(ctx context.Context, in *pb.Change) (*pb.Status, error) {
 	if err = s.persist(); err != nil {
 		s.state = old
 		s.change = oldChange
-		if s.live != nil && s.live.configure(oldChange, old.DHCP) != nil {
+		if active := s.packetSession(); active != nil && active.configure(previousRuntime, old.DHCP) != nil {
+			s.releaseLocal()
 			s.stop()
 			s.failure = "设置恢复失败，家庭服务已停止"
 		}
 		return nil, err
 	}
 	return s.snapshot(), nil
+}
+
+func (s *Server) checkConfig(config string) error {
+	v, err := s.platform.worker(func([]byte) error { return nil })
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	return v.Check(config)
 }
 
 func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error) {
@@ -370,7 +422,7 @@ func (s *Server) SetState(ctx context.Context, a *pb.Action) (*pb.Status, error)
 	if a == nil || a.Revision != s.change.Revision {
 		return nil, stale()
 	}
-	if s.change.Config == nil {
+	if s.change.Config == nil || s.change.LocalOnly {
 		return nil, bad("请先应用家庭设置")
 	}
 	if s.live != nil && a.Operation != pb.Action_START {
@@ -487,29 +539,44 @@ func (s *Server) LocalProfile(ctx context.Context, _ *pb.Empty) (*pb.LocalSettin
 	if _, err := s.authorize(ctx); err != nil {
 		return nil, err
 	}
-	c := s.change.Config
+	if s.localUnavailable {
+		return nil, bad("本机代理通信不可用，请检查后台服务和扩展签名")
+	}
 	if err := s.scan(true); err != nil {
 		return nil, bad(err.Error())
 	}
-	port, err := requirePort(c, s.ports)
+	effective, port, err := resolveLocal(s.change, s.ports)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	c := effective.Config
 	input := s.localInput(c)
+	// A newly acquired LAN address could now be a proxy or DNS server.
+	// Revalidate before issuing even a short-lived handoff ticket.
+	if _, err := profile.Build(c, s.change.SingBox, managedInput(effective, input)); err != nil {
+		return nil, bad(sanitized(err.Error()))
+	}
 	// The Mac tunnel is dual stack even when client IPv6 takeover is off.
 	excluded, err := localIPv6(port, input.DNS6)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	raw, book, err := profile.BuildTraced(c, s.change.SingBox, input)
+	raw, addresses, err := profile.LocalLayout(c, input)
 	if err != nil {
 		return nil, bad("无法生成本机配置")
+	}
+	ips, err := parseLocalIPs(addresses)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	if s.client != nil && s.client.ips != ips {
+		return nil, bad("本机地址已变化，请重新连接本机代理")
 	}
 	ip, err := netip.ParseAddr(c.Host)
 	if err != nil {
 		return nil, bad("请检查本机地址")
 	}
-	return &pb.LocalSettings{Config: raw, Book: book, Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(),
+	return &pb.LocalSettings{Config: raw, Ticket: s.grantLocal(ips), Lan: netip.PrefixFrom(ip, int(c.Prefix)).Masked().String(),
 		LanIpv6: excluded, Revision: s.change.Revision}, nil
 }
 
@@ -544,7 +611,7 @@ func (s *Server) Watch(_ *pb.Empty, stream grpc.ServerStreamingServer[pb.Status]
 func (s *Server) snapshot() *pb.Status {
 	s.scan(false)
 	r := &pb.Status{Revision: s.change.Revision, Running: s.live != nil, DesiredRunning: s.state.Enabled, DhcpEnabled: s.state.DHCP,
-		Fault: s.currentFailure(), LinkEpoch: s.epoch}
+		Fault: s.currentFailure(), LinkEpoch: s.epoch, FileRouting: s.change.FileRouting, LocalAttached: s.client != nil}
 	if s.change.Config != nil {
 		r.Config = proto.CloneOf(s.change.Config)
 	}
@@ -555,6 +622,16 @@ func (s *Server) snapshot() *pb.Status {
 		r.Events = append(r.Events, &pb.Event{Time: e.Time, Level: e.Level, Category: e.Category, Message: e.Message})
 	}
 	if s.live == nil {
+		if s.solo != nil && s.client != nil {
+			_, local, issue := s.solo.splitTraffic()
+			r.LocalTraffic = local
+			if r.Fault == "" {
+				r.Fault = issue
+			}
+			if r.Fault == "" {
+				r.Fault = proxyIssue(local)
+			}
+		}
 		return r
 	}
 	st := s.live.lan.Status(s.platform.now())
@@ -577,8 +654,11 @@ func (s *Server) snapshot() *pb.Status {
 		}
 		r.Devices = append(r.Devices, device)
 	}
-	traffic, problem := s.live.traffic()
+	traffic, local, problem := s.live.splitTraffic()
 	r.Traffic = traffic
+	if s.client != nil {
+		r.LocalTraffic = local
+	}
 	if r.Fault == "" {
 		r.Fault = problem
 	}

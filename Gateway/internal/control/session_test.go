@@ -145,13 +145,14 @@ func (l *sessLink) platform() platform {
 			l.starts.Add(1)
 			return &sessProcess{
 				write: write, done: make(chan struct{}), in: make(chan []byte, 16),
-				reject: l.rejectNext.Swap(false), startHook: l.startHook, calls: &l.inputCalls,
+				lab: l, calls: &l.inputCalls,
 			}, nil
 		},
 	}
 }
 
 type sessProcess struct {
+	lab        *sessLink
 	write      func([]byte) error
 	done       chan struct{}
 	in         chan []byte
@@ -173,8 +174,10 @@ func (p *sessProcess) StartTraced(config string, book *api.RouteBook) error {
 	}
 	if p.startHook != nil {
 		p.startHook()
+	} else if p.lab != nil && p.lab.startHook != nil {
+		p.lab.startHook()
 	}
-	if p.reject {
+	if p.reject || p.lab != nil && p.lab.rejectNext.Swap(false) {
 		return errors.New("failed to start")
 	}
 	p.config = config
@@ -603,6 +606,33 @@ func TestSessionRestartBackoffKeepsDHCPAlive(t *testing.T) {
 	sessCheckRule(t, sessCurrent(s), sessAIP, "blue")
 }
 
+func TestFailedOwnershipChangeRestoresPreviousStream(t *testing.T) {
+	c := sessChange()
+	s, l := sessReady(t, c, sessLease())
+	frame := sessFrame(t, sessA, sessVM, sessAIP, sessIP("203.0.113.72"), 40090, 443, true, nil)
+	s.send(sessQueue(t, s, frame))
+	first := sessCurrent(s)
+	sessExpectInput(t, first, frame[14:])
+	next := proto.CloneOf(c)
+	next.Config.Devices[sessA.String()].Managed = false
+	l.rejectNext.Store(true)
+	l.startHook = func() {
+		if first.closeCount.Load() != 1 {
+			t.Fatal("overlapping cores during rotation")
+		}
+	}
+	if err := s.configure(next, true); err == nil {
+		t.Fatal("unexpected success")
+	}
+	restored := sessCurrent(s)
+	if restored == nil || restored == first || restored.config != first.config || !proto.Equal(restored.book, first.book) ||
+		!s.lan.Status(l.now()).DHCPReady || s.change != c {
+		t.Fatal("failed change displaced the working policy")
+	}
+	s.send(sessQueue(t, s, frame))
+	sessExpectInput(t, restored, frame[14:])
+}
+
 func TestSessionCongestionDoesNotBlockLeaseRenewal(t *testing.T) {
 	s, l := sessReady(t, sessChange(), sessLease())
 	frame := sessFrame(t, sessA, sessVM, sessAIP, sessIP("203.0.113.45"), 53001, 443, false, nil)
@@ -637,12 +667,12 @@ func TestSessionFailedRemapBacksOffOnlyUnmappedTraffic(t *testing.T) {
 	if stats, reason := s.traffic(); !stats.Running || reason == "" || sessCurrent(s) != before {
 		t.Fatal("failed remap interrupted the working proxy or lost its diagnostic")
 	}
-	attempts := l.starts.Load()
+	attempts := before.updates.Load()
 	l.clock.Add(int64(3*time.Second - time.Millisecond))
 	for range 10 {
 		s.send(sessQueue(t, s, newSource))
 	}
-	if l.starts.Load() != attempts || l.inputCalls.Load() != 1 {
+	if before.updates.Load() != attempts || l.inputCalls.Load() != 1 {
 		t.Fatal("remap failure caused per-packet restarts or forwarded an unmapped source")
 	}
 	s.send(sessQueue(t, s, known))
@@ -650,7 +680,7 @@ func TestSessionFailedRemapBacksOffOnlyUnmappedTraffic(t *testing.T) {
 	l.clock.Add(int64(time.Millisecond))
 	s.send(sessQueue(t, s, newSource))
 	after := sessCurrent(s)
-	if _, reason := s.traffic(); after == before || reason != "" || l.starts.Load() != attempts+1 {
+	if _, reason := s.traffic(); after != before || reason != "" || l.starts.Load() != 1 || after.updates.Load() != attempts+1 {
 		t.Fatal("healthy remap did not recover at the three-second boundary")
 	}
 	sessCheckRule(t, after, src, "green")
@@ -661,6 +691,7 @@ func TestSessionLinkFailureOrShutdownDuringRemap(t *testing.T) {
 	for _, mode := range []string{"storage failure", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			s, l := sessReady(t, sessMACDNS(), sessLease())
+			active := sessCurrent(s)
 			src, dst := sessIP("192.168.73.50"), sessIP("198.51.100.33")
 			frame := sessFrame(t, sessB, sessVM, src, dst, 30000, 443, false, nil)
 			renew := sessRenew(t)
@@ -686,7 +717,7 @@ func TestSessionLinkFailureOrShutdownDuringRemap(t *testing.T) {
 				s.send(d)
 			}
 			s.stop()
-			if l.starts.Load() != 2 || l.inputCalls.Load() != 0 {
+			if l.starts.Load() != 1 || active.updates.Load() != 2 || l.inputCalls.Load() != 0 {
 				t.Fatal("a packet was submitted after the link failed or stopped")
 			}
 		})
@@ -802,7 +833,8 @@ func TestMenuSwitchDoesNotRecreateGateway(t *testing.T) {
 	first.reject = false
 	reset := proto.CloneOf(c)
 	reset.SingBox = `{"outbounds":[{"type":"direct","tag":"green"},{"type":"direct","tag":"blue"}],"route":{"final":"green"}}`
-	if err := s.configure(reset, true); err != nil || sessCurrent(s) == first {
-		t.Fatalf("unrelated configuration did not replace old generation: %v", err)
+	if err := s.configure(reset, true); err != nil || sessCurrent(s) != first || l.starts.Load() != starts ||
+		!strings.Contains(first.config, `"final":"green"`) || strings.Contains(first.config, `"tag":"media"`) {
+		t.Fatalf("full change did not reach the shared worker: %v", err)
 	}
 }

@@ -11,7 +11,6 @@ import (
 
 	"dev.shisheng.homoproxy/gateway/api"
 	pb "dev.shisheng.homoproxy/gateway/api/control"
-	"dev.shisheng.homoproxy/gateway/internal/engine"
 	"dev.shisheng.homoproxy/gateway/internal/lan"
 	"dev.shisheng.homoproxy/gateway/internal/profile"
 	"dev.shisheng.homoproxy/gateway/internal/vmbridge"
@@ -75,6 +74,8 @@ type session struct {
 	drops       atomic.Int64
 	coreMu      sync.Mutex
 	current     *uplink
+	macClient   atomic.Pointer[macClient]
+	transferred bool
 	change      *pb.Change
 	fault       string
 	retryAt     time.Time
@@ -85,13 +86,15 @@ type uplink struct {
 	book *api.RouteBook
 	process
 	active  atomic.Bool
+	owner   atomic.Pointer[session]
+	local   localIPs
 	routes  atomic.Pointer[map[netip.Addr]lan.MAC]
 	profile string
 }
 
 var errNeighborUpdate = errors.New("设备地址更新失败，已阻止新地址的流量")
 
-func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save func(lan.State) error) (*session, error) {
+func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save func(lan.State) error, previous ...*session) (*session, error) {
 	l, err := p.open(c.Config.Port)
 	if err != nil {
 		if errors.Is(err, vmbridge.ErrEnumeration) {
@@ -136,6 +139,17 @@ func openSession(p platform, c *pb.Change, enable bool, leases lan.State, save f
 			return nil, errors.New(*issue)
 		}
 		return nil, errors.New("无法检查 VM 地址")
+	}
+	if len(previous) > 0 && previous[0] != nil {
+		s.adopt(previous[0])
+		s.coreMu.Lock()
+		err := s.update(c, s.owners(), false)
+		s.coreMu.Unlock()
+		if err != nil {
+			previous[0].adopt(s)
+			s.stop()
+			return nil, err
+		}
 	}
 	s.tasks.Add(3)
 	go s.reader()
@@ -228,10 +242,12 @@ func (s *session) emit(r lan.Result) bool {
 func (s *session) stop() {
 	s.once.Do(func() {
 		close(s.quitting)
-		s.ioMu.Lock()
-		_ = s.emit(s.lan.Shutdown(s.plat.now()))
-		s.ioMu.Unlock()
-		_ = s.link.Close()
+		if s.link != nil {
+			s.ioMu.Lock()
+			_ = s.emit(s.lan.Shutdown(s.plat.now()))
+			s.ioMu.Unlock()
+			_ = s.link.Close()
+		}
 		s.tasks.Wait()
 		s.coreMu.Lock()
 		if s.current != nil {
@@ -291,6 +307,9 @@ func (s *session) forward() {
 func (s *session) ensure() {
 	s.coreMu.Lock()
 	defer s.coreMu.Unlock()
+	if s.transferred {
+		return
+	}
 	if s.current != nil {
 		select {
 		case <-s.current.Done():
@@ -305,7 +324,7 @@ func (s *session) ensure() {
 		return
 	}
 	if err := s.update(s.change, s.owners(), false); err != nil {
-		s.fault = "代理启动失败，DHCP 保持运行"
+		s.fault = "代理启动失败，请检查节点和配置"
 		s.retryAt = s.plat.now().Add(10 * time.Second)
 	}
 }
@@ -317,7 +336,7 @@ func (s *session) send(d datagram) {
 		return
 	}
 	ip := endpoint(d.packet, false)
-	if !s.lan.Owns(ip, d.mac, s.plat.now()) {
+	if s.current.local.reserved(ip) || !s.lan.Owns(ip, d.mac, s.plat.now()) {
 		return
 	}
 	routes := *s.current.routes.Load()
@@ -356,6 +375,9 @@ func (s *session) send(d datagram) {
 
 func (s *session) owners() map[netip.Addr]lan.MAC {
 	found := map[netip.Addr]lan.MAC{}
+	if s.lan == nil {
+		return found
+	}
 	for _, device := range s.lan.Status(s.plat.now()).Devices {
 		if device.IPv4.IsValid() {
 			found[device.IPv4] = device.MAC
@@ -387,16 +409,39 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 	if physical := s.physical.Load(); physical != nil {
 		input = *physical
 	}
-	input.MTU, input.Sources = s.link.MTU(), sources
-	input.DynamicNeighbors = true
-	if c.Config.Ipv6 {
+	input.MTU, input.Sources = 1500, sources
+	input = managedInput(c, input)
+	if s.link != nil {
+		input.MTU = s.link.MTU()
+	}
+	if s.link != nil && c.Config.Ipv6 {
 		input.DNS6 = lan.DNS6(s.link.MAC())
 	}
 	conf, book, err := profile.BuildTraced(c.Config, c.SingBox, input)
 	if err != nil {
 		return err
 	}
+	local, err := parseLocalIPs(book.LocalSources)
+	if err != nil {
+		return err
+	}
+	if client := s.macClient.Load(); client != nil && client.ips != local {
+		return errors.New("本机代理地址已改变，请先停止本机代理")
+	}
+	for address := range owners {
+		if local.reserved(address) {
+			delete(owners, address)
+		}
+	}
 	old := s.current
+	if old != nil && !old.active.Load() {
+		select {
+		case <-old.Done():
+			s.current, old = nil, nil
+		default:
+			return errors.New("代理进程仍在退出")
+		}
+	}
 	if old != nil {
 		prior := *old.routes.Load()
 		for ip, m := range prior {
@@ -410,11 +455,11 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 		// reverse map until the worker accepts that exact table. Recycled
 		// or removed addresses still require a new generation above.
 		sameProfile, sameOwners := conf == old.profile, maps.Equal(owners, prior)
-		if !rotate && (sameProfile || sameOwners && engine.CanSwitchSelector(old.profile, conf)) {
+		if !rotate && old.local == local {
 			if !sameProfile || !proto.Equal(old.book, book) {
 				if err := old.StartTraced(conf, book); err != nil {
 					if !sameProfile {
-						return errors.New("节点切换失败，已保留原选择")
+						return errors.New("代理配置切换失败，已保留原设置")
 					}
 					if !maps.Equal(old.book.GetNeighbors(), book.GetNeighbors()) {
 						return errNeighborUpdate
@@ -432,44 +477,81 @@ func (s *session) update(c *pb.Change, owners map[netip.Addr]lan.MAC, rotate boo
 			return nil
 		}
 	}
-	next := &uplink{profile: conf, book: book}
+	// Reassignments require a fresh stream and a fresh reverse map. Retire
+	// the old one before starting its replacement, including its endpoints.
+	if old != nil {
+		old.active.Store(false)
+		_ = old.Close()
+		select {
+		case <-old.Done():
+		default:
+			return errors.New("原代理尚未退出，请稍后再试")
+		}
+		s.current = nil
+	}
+	if err := s.startCore(conf, book, local, owners); err != nil {
+		// A policy change can revoke a source and require a new packet
+		// stream. Restore the old policy with a fresh stream only after
+		// the failed one has exited. Never revive a retired callback.
+		if old != nil && s.current == nil && c != s.change {
+			if restoreErr := s.startCore(old.profile, old.book, old.local, *old.routes.Load()); restoreErr != nil {
+				s.fault = "原代理配置恢复失败，正在重试"
+				return errors.New(s.fault)
+			}
+		}
+		return err
+	}
+	s.fault = ""
+	s.remapAt = time.Time{}
+	return nil
+}
+
+func (s *session) startCore(conf string, book *api.RouteBook, local localIPs, owners map[netip.Addr]lan.MAC) error {
+	next := &uplink{profile: conf, book: book, local: local}
+	next.owner.Store(s)
 	next.routes.Store(&owners)
-	next.process, err = s.plat.worker(func(packet []byte) error {
-		if !next.active.Load() || s.linkFailure.Load() != nil {
-			return nil
-		}
-		dst := endpoint(packet, true)
-		m := (*next.routes.Load())[dst]
-		if !m.Valid() {
-			return nil
-		}
-		frame := s.lan.ReturnTo(packet, m, s.plat.now())
-		if len(frame) == 0 || !next.active.Load() {
-			return nil
-		}
-		return s.link.Write(frame)
-	})
+	var err error
+	next.process, err = s.plat.worker(next.deliver)
 	if err != nil {
 		return errors.New("无法创建代理进程")
 	}
 	if err = next.StartTraced(conf, book); err != nil {
 		next.Close()
-		return errors.New("代理配置启动失败，原配置继续使用")
-	}
-	if old != nil {
-		old.active.Store(false)
+		select {
+		case <-next.Done():
+		default:
+			s.current = next
+		}
+		return errors.New("代理配置启动失败")
 	}
 	next.active.Store(true)
 	s.current = next
-	s.fault = ""
-	s.remapAt = time.Time{}
-	if old != nil {
-		_ = old.Close()
-	}
 	return nil
 }
 
 func (s *session) configure(c *pb.Change, dhcp bool) error {
+	if s.link == nil {
+		ports, err := s.plat.ports()
+		if err != nil {
+			return inventoryProblem(err)
+		}
+		physical := physicalInput(c.Config.Port, ports)
+		s.coreMu.Lock()
+		defer s.coreMu.Unlock()
+		previous := s.physical.Swap(&physical)
+		if err := s.update(c, nil, false); err != nil {
+			s.physical.Store(previous)
+			return err
+		}
+		for _, port := range ports {
+			if port.Name == c.Config.Port {
+				s.portMAC = port.MAC
+				break
+			}
+		}
+		s.change = c
+		return nil
+	}
 	if s.plat.ports != nil {
 		ports, err := s.plat.ports()
 		if err != nil {

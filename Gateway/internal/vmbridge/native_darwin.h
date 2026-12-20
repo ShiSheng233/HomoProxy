@@ -19,6 +19,20 @@ typedef struct {
     char kind[12];
 } hp_physical;
 
+// Snapshot of an active SystemConfiguration IPv4 service. Keep this separate
+// from bridge enumeration: resolver availability must not affect vmnet.
+typedef struct {
+    char name[16];
+    char *addresses;
+    char *dns;
+    size_t order;
+    int primary;
+    int fallback;
+} hp_ipv4_service;
+
+size_t hp_copy_ipv4_services(hp_ipv4_service **items);
+void hp_free_ipv4_services(hp_ipv4_service *items, size_t count);
+
 typedef struct {
     char mac[18];
     uint64_t mtu, max_frame, read_limit, write_limit;

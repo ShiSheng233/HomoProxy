@@ -12,6 +12,58 @@ static bool no_inventory;
 #define SCNetworkInterfaceCopyAll() (no_inventory ? NULL : CFArrayCreate(NULL, NULL, 0, NULL))
 #include "../native_darwin.m"
 
+static NSDictionary *storeFixture;
+static CFDictionaryRef copyMockServices(SCDynamicStoreRef store, CFArrayRef keys, CFArrayRef patterns) {
+    assert(!store && keys && patterns);
+    assert(![(__bridge NSArray *)keys containsObject:@"State:/Network/Global/DNS"]);
+    return storeFixture ? CFBridgingRetain(storeFixture) : NULL;
+}
+#define SCDynamicStoreCopyMultiple copyMockServices
+#include "../services_darwin.m"
+
+static void checkServices(void) {
+    hp_ipv4_service *items = NULL;
+    assert(hp_copy_ipv4_services(&items) == 0 && !items);
+    NSMutableDictionary *fixture = [@{
+        @"State:/Network/Global/IPv4": @{@"PrimaryService": @"vpn", @"PrimaryInterface": @"utun7"},
+        @"Setup:/Network/Global/IPv4": @{@"ServiceOrder": @[@"unavailable", @"wifi"]},
+        @"State:/Network/Global/DNS": @{@"ServerAddresses": @[@"172.19.0.2"]},
+        @"State:/Network/Service/vpn/IPv4": @{@"InterfaceName": @"utun7", @"Addresses": @[@"172.19.0.1"]},
+        @"State:/Network/Service/vpn/DNS": @{@"ServerAddresses": @[@"172.19.0.2"]},
+        @"Setup:/Network/Service/wifi/Interface": @{@"DeviceName": @"en0"},
+        @"State:/Network/Service/wifi/IPv4": @{@"InterfaceName": @"en0", @"Addresses": @[@"192.168.2.3"],
+                                               @"Router": @"192.168.2.1"},
+        @"State:/Network/Service/wifi/DNS": @{@"ServerAddresses": @[@"192.168.2.1", @"192.168.2.1", @"::1",
+            @"127.0.0.1", @"169.254.1.2", @"224.0.0.1", @"0.0.0.0", @"bad", @42, @"192.0.2.5"]}
+    } mutableCopy];
+    storeFixture = fixture;
+    size_t n = hp_copy_ipv4_services(&items);
+    assert(n == 1 && !items[0].primary && items[0].fallback && items[0].order == 2);
+    assert(!strcmp(items[0].name, "en0") && !strcmp(items[0].addresses, "192.168.2.3"));
+    assert(!strcmp(items[0].dns, "192.168.2.1,192.0.2.5"));
+    hp_free_ipv4_services(items, n);
+    fixture[@"State:/Network/Global/IPv4"] = @{@"PrimaryService": @"wifi", @"PrimaryInterface": @"en0"};
+    fixture[@"Setup:/Network/Service/wifi/DNS"] = @{@"ServerAddresses": @[@"198.51.100.7"]};
+    n = hp_copy_ipv4_services(&items);
+    assert(n == 1 && items[0].primary && !items[0].fallback && !strcmp(items[0].dns, "198.51.100.7"));
+    hp_free_ipv4_services(items, n);
+    for (NSDictionary *dns in @[
+        @{@"ServerAddresses": @[@"::1"]},
+        @{@"ServerAddresses": @[@"192.0.2.1"], @"SupplementalMatchDomains": @[@"example.invalid"]},
+        @{@"ServerAddresses": @[@"172.19.0.2"], @"InterfaceName": @"utun7"}
+    ]) {
+        fixture[@"Setup:/Network/Service/wifi/DNS"] = dns;
+        n = hp_copy_ipv4_services(&items);
+        assert(n == 1 && items[0].primary && !items[0].dns);
+        hp_free_ipv4_services(items, n);
+    }
+    fixture[@"Setup:/Network/Service/wifi/Interface"] = @{@"DeviceName": @"en9"};
+    n = hp_copy_ipv4_services(&items);
+    assert(!n);
+    hp_free_ipv4_services(items, n);
+    storeFixture = nil;
+}
+
 #define KEY(name) const char *const name = #name
 KEY(vmnet_operation_mode_key);
 KEY(vmnet_shared_interface_name_key);
@@ -110,6 +162,7 @@ static void wait_for(dispatch_semaphore_t s) {
 
 int main(void) {
     @autoreleasepool {
+        checkServices();
         reading = dispatch_semaphore_create(0);
         stopped = dispatch_semaphore_create(0);
         hp_physical *ports;

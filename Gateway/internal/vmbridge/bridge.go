@@ -39,6 +39,13 @@ type Interface struct {
 	MAC         string   `json:"mac"`
 	IPv4        []string `json:"ipv4"`
 	IPv6        []string `json:"ipv6"`
+	// Primary and DNS describe the physical IPv4 service, not the system
+	// resolver after a VPN has changed it. No usable DNS is an empty list.
+	Primary bool `json:"primary"`
+	// PrimaryIPv4 is a host address without its prefix, in service preference
+	// order. Never use the first interface alias as a substitute.
+	PrimaryIPv4 string   `json:"primaryIPv4"`
+	DNS         []string `json:"dns"`
 	MTU         int      `json:"mtu"`
 	Up          bool     `json:"up"`
 	Running     bool     `json:"running"`

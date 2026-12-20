@@ -72,6 +72,17 @@ func Interfaces() ([]Interface, error) {
 		interfaces = append(interfaces, info)
 	}
 	sort.Slice(interfaces, func(i, j int) bool { return interfaces[i].Name < interfaces[j].Name })
+	var rows *C.hp_ipv4_service
+	n := C.hp_copy_ipv4_services(&rows)
+	defer C.hp_free_ipv4_services(rows, n)
+	services := make([]ipv4Service, 0, int(n))
+	for _, row := range unsafe.Slice(rows, int(n)) {
+		services = append(services, ipv4Service{
+			name: C.GoString(&row.name[0]), addresses: C.GoString(row.addresses), dns: C.GoString(row.dns),
+			order: int(row.order), primary: row.primary != 0, fallback: row.fallback != 0,
+		})
+	}
+	applyServices(interfaces, services)
 	return interfaces, nil
 }
 

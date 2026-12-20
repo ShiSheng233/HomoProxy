@@ -12,7 +12,8 @@ import SystemConfiguration
     private let exclude = UI.field(placeholder: "可选，用逗号分隔")
     private let ipv6 = NSButton(checkboxWithTitle: "为所选设备启用", target: nil, action: nil)
     private let feedback = NSTextField(wrappingLabelWithString: "")
-    private lazy var saveButton = ActionButton("保存", primary: true) { [weak self] in self?.apply() }
+    private lazy var saveButton = ActionButton("保存", role: .primary) { [weak self] in self?.apply() }
+    private weak var flagged: NSView?
     private lazy var cancelButton = ActionButton("取消") { [weak self] in self?.cancel() }
     private var knownPorts: [HP_Port] = []
     private var saving = false
@@ -24,7 +25,7 @@ import SystemConfiguration
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        let root = AmbientCanvas(page:.gateway)
+        let root = NSView()
         view = root
         title = "编辑家庭网关"
         port.target = self
@@ -65,22 +66,22 @@ import SystemConfiguration
         feedback.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let network = UI.card([
-            UI.row([UI.symbol("network"), UI.title("网络"), UI.spacer()]), UI.separator(),
+            UI.heading("network", "网络", tint: Page.gateway.accent),
             line("有线网口", [port]), line("本机 IP", [address, UI.text("/", 13, .regular, .secondaryLabelColor), mask]),
             line("主路由器", [router]), line("VM 固定 IP", [vm]), line("IPv6", [ipv6])
         ], padding: 16)
         let allocation = UI.card([
-            UI.row([UI.symbol("rectangle.connected.to.line.below"), UI.title("地址分配"), UI.spacer()]), UI.separator(),
+            UI.heading("rectangle.connected.to.line.below", "地址分配", tint: Page.gateway.accent),
             line("起始地址", [first]), line("结束地址", [last]), line("排除地址", [exclude]),
             line("租期", [hours, UI.text("小时")]), line("直连 DNS", [dns])
         ], padding: 16)
         let panels = UI.row([network, allocation], spacing: 14)
         panels.distribution = .fillEqually
         panels.alignment = .top
-        let heading = UI.row([UI.text("编辑家庭网关", 19, .semibold), UI.spacer()])
+        let heading = UI.row([IconTile("lock.open", size: 30, tint: Page.gateway.accent), UI.text("编辑家庭网关", 17, .semibold), UI.spacer()], spacing: 10)
         let actions = UI.row([feedback, UI.spacer(), cancelButton, saveButton])
         actions.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-        root.addPinned(UI.column([heading, panels, actions], spacing: 18), inset: 22)
+        root.addPinned(UI.column([heading, panels, actions], spacing: 16), inset: 20)
         root.fixedWidth(770)
         let order: [NSView] = [port, address, mask, router, vm, ipv6, first, last, exclude, hours, dns, cancelButton, saveButton]
         for (from, to) in zip(order, order.dropFirst()) { from.nextKeyView = to }
@@ -180,13 +181,31 @@ import SystemConfiguration
     }
 
     @objc private func edited() {
+        if !feedback.stringValue.isEmpty { feedback.crossfadeNextChange(duration: Motion.Duration.exit) }
         feedback.stringValue = ""
         feedback.toolTip = nil
+        flag(nil)
     }
 
-    private func report(_ message: String) {
+    private func flag(_ field: NSView?) {
+        if let old = flagged { old.layer?.borderWidth = 0 }
+        flagged = field
+        guard let field else { return }
+        field.wantsLayer = true
+        field.layer?.cornerRadius = 6
+        field.layer?.cornerCurve = .continuous
+        field.layer?.borderWidth = 1.5
+        field.layer?.borderColor = NSColor.systemRed.withAlphaComponent(0.8).cgColor
+    }
+
+    private func report(_ message: String, field: NSView? = nil) {
+        feedback.crossfadeNextChange()
         feedback.stringValue = message
         feedback.toolTip = message
+        flag(field)
+        (field ?? feedback).shake()
+        NSAccessibility.post(element: feedback, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     private func cancel() {
@@ -226,19 +245,29 @@ import SystemConfiguration
                 throw Validation.message("请先停止家庭服务，再更改网口或网关地址。")
             }
         } catch {
-            report(error.localizedDescription)
             let fields: [NSTextField] = [address, router, vm, first, last, dns]
-            if c.port.isEmpty { return }
-            if !(8...29).contains(c.prefix) { mask.selectText(nil) }
-            else if let invalid = fields.first(where: { (try? IPv4($0.stringValue.trimmed)) == nil }) { invalid.selectText(nil) }
-            else if !(1...168).contains(c.leaseHours) { hours.selectText(nil) }
+            var culprit: NSTextField?
+            if !c.port.isEmpty {
+                if !(8...29).contains(c.prefix) { culprit = mask }
+                else if let invalid = fields.first(where: { (try? IPv4($0.stringValue.trimmed)) == nil }) { culprit = invalid }
+                else if !(1...168).contains(c.leaseHours) { culprit = hours }
+            }
+            report(error.localizedDescription, field: culprit ?? (c.port.isEmpty ? port : nil))
+            culprit?.selectText(nil)
             return
         }
         let old = model.displayedSettings
         if !model.isPreview && model.running && model.status.dhcpReady &&
             (old.first != c.first || old.last != c.last || old.excluded != c.excluded) {
-            guard UI.answer("更改地址范围？", message: "设备下次续租时可能需要重新连接。", accept: "更改范围") else { return }
+            UI.confirm("更改地址范围？", message: "设备下次续租时可能需要重新连接。", accept: "更改范围", in: view.window) { [weak self] in
+                self?.commit(next)
+            }
+            return
         }
+        commit(next)
+    }
+
+    private func commit(_ next: Workspace) {
         guard !model.busy else { report("正在更新设置，请稍后重试。"); return }
         edited()
         setSaving(true)

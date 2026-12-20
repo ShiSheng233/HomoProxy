@@ -1,12 +1,16 @@
 import AppKit
 import ServiceManagement
 
+/// Two service tiles on top, then the settings as read-only grouped rows.
+/// Editing happens in a sheet behind "解锁编辑".
 @MainActor final class GatewayScreen: Screen {
-    private let state = UI.text("", 13, .medium)
-    private let indicator = UI.symbol("circle.fill", size: 9)
-    private let dhcpIndicator = UI.symbol("circle.fill", size: 9)
-    private let dhcp = UI.text("", 13, .medium)
-    private let hardware = UI.text("", 12, .regular, .secondaryLabelColor, mono: true)
+    private let serviceTile = IconTile("network", size: 40, tint: Page.gateway.accent)
+    private let dhcpTile = IconTile("number", size: 40, tint: Page.gateway.accent)
+    private let state = UI.text("", 15, .semibold)
+    private let dhcp = UI.text("", 15, .semibold)
+    private let serviceDot = StatusDot(diameter: 7)
+    private let dhcpDot = StatusDot(diameter: 7)
+    private let hardware = UI.text("", 11, .regular, .secondaryLabelColor, mono: true)
     private let fault = NSTextField(wrappingLabelWithString: "")
     private let port = UI.text("", 13, .medium)
     private let address = UI.text("", 13, .medium, mono: true)
@@ -23,12 +27,22 @@ import ServiceManagement
         guard let self, !self.model.isPreview else { return }
         NSApp.manager?.toggleDHCP()
     }
-    private lazy var unlock = ActionButton("解锁编辑", symbol: "lock.open") { [weak self] in self?.edit() }
+    private lazy var unlock = ActionButton("解锁编辑", symbol: "lock") { [weak self] in self?.edit() }
+    private lazy var notice: Surface = {
+        let icon = IconTile("exclamationmark.triangle.fill", size: 26, tint: .systemOrange)
+        fault.font = .systemFont(ofSize: 13, weight: .medium)
+        fault.textColor = .labelColor
+        let row = UI.row([icon, fault], spacing: 10)
+        row.alignment = .centerY
+        return UI.card([row], padding: 12)
+    }()
     private let panels = NSStackView()
     private var singleColumn: [NSLayoutConstraint] = []
     private var loaded = false
     private weak var editor: GatewayEditor?
     private var authorizationIssue = ""
+    private var serviceOn: Bool?
+    private var dhcpOn: Bool?
 
     override func loadView() {
         super.loadView()
@@ -39,56 +53,52 @@ import ServiceManagement
         unlock.toolTip = "编辑家庭网关"
         self.titleActions = [restore, unlock]
 
-        fault.textColor = .systemOrange
-        let service = serviceRow("家庭服务", status: state, dot: indicator, button: install)
-        let allocationState = serviceRow("DHCP", status: dhcp, dot: dhcpIndicator, button: toggle)
-        let header = UI.card([service, UI.separator(), allocationState, fault])
-        let networkTitle = UI.row([UI.symbol("network"), UI.title("网络"), UI.spacer(), hardware]).fixedHeight(28)
-        let allocationTitle = UI.row([UI.symbol("rectangle.connected.to.line.below"), UI.title("地址分配"), UI.spacer()]).fixedHeight(28)
+        let services = UI.row([serviceCard("家庭服务", tile: serviceTile, status: state, dot: serviceDot, button: install),
+                               serviceCard("DHCP", tile: dhcpTile, status: dhcp, dot: dhcpDot, button: toggle)], spacing: 16)
+        services.distribution = .fillEqually
         let network = UI.card([
-            networkTitle, UI.separator(), line("有线网口", port), line("本机 IP", address),
-            line("主路由器", router), line("VM 固定 IP", vm), line("IPv6", ipv6)
+            UI.heading("network", "网络", tint: Page.gateway.accent, trailing: [hardware]),
+            UI.grouped([("有线网口", port), ("本机 IP", address), ("主路由器", router), ("VM 固定 IP", vm), ("IPv6", ipv6)])
         ])
         let allocation = UI.card([
-            allocationTitle, UI.separator(), line("起始地址", first), line("结束地址", last),
-            line("排除地址", exclude), line("租期", hours), line("直连 DNS", dns)
+            UI.heading("rectangle.connected.to.line.below", "地址分配", tint: Page.gateway.accent),
+            UI.grouped([("起始地址", first), ("结束地址", last), ("排除地址", exclude), ("租期", hours), ("直连 DNS", dns)])
         ])
+        for value in [port, address, router, vm, ipv6, first, last, exclude, hours, dns] {
+            value.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        }
         panels.spacing = 16
         panels.addArrangedSubview(network)
         panels.addArrangedSubview(allocation)
         singleColumn = [network.widthAnchor.constraint(equalTo: panels.widthAnchor),
                         allocation.widthAnchor.constraint(equalTo: panels.widthAnchor)]
         arrange(compact: true)
-        display([header, panels])
+        display([notice, services, panels])
         loaded = true
         render(force: true)
+    }
+
+    private func serviceCard(_ name: String, tile: IconTile, status: NSTextField, dot: StatusDot, button: NSButton) -> Surface {
+        let caption = UI.text(name, 12, .medium, .secondaryLabelColor)
+        caption.isSelectable = false
+        status.isSelectable = false
+        status.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let reading = UI.row([dot, status], spacing: 6)
+        let labels = UI.column([caption, reading], spacing: 3, fill: false)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        let row = UI.row([tile, labels, UI.spacer(), button], spacing: 12)
+        return UI.card([row], padding: 14)
     }
 
     private func edit() {
         guard !model.busy, view.window?.attachedSheet == nil else { return }
         let sheet = GatewayEditor(model: model)
-        sheet.onSave = { [weak self] in self?.render(force: true) }
+        sheet.onSave = { [weak self] in
+            self?.render(force: true)
+            UI.done("已保存网关设置")
+        }
         editor = sheet
         presentAsSheet(sheet)
-    }
-
-    private func serviceRow(_ name: String, status: NSTextField, dot: NSImageView, button: NSButton) -> NSStackView {
-        let label = UI.text(name, 14, .semibold).fixedWidth(108)
-        label.isSelectable = false
-        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        button.fixedWidth(126)
-        let reading = UI.row([dot.fixedWidth(12), status.fixedWidth(100)], spacing: 6)
-        return UI.row([label, reading, UI.spacer(), button], spacing: 12)
-    }
-
-    private func line(_ name: String, _ value: NSTextField) -> NSStackView {
-        let label = UI.text(name, 13, .regular, .secondaryLabelColor).fixedWidth(76)
-        label.isSelectable = false
-        value.alignment = .right
-        value.setAccessibilityLabel(name)
-        let row = UI.row([label, UI.spacer(), value], spacing: 8)
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
-        return row
     }
 
     override func viewDidLayout() {
@@ -115,9 +125,10 @@ import ServiceManagement
         }
         if ServiceClient.service.status == .enabled {
             if !model.connected { model.observe(); return }
-            guard UI.answer("移除后台服务？", message: "设备设置与历史记录将保留。", accept: "移除", destructive: true),
-                  model.connected, !model.homeRequested else { return }
-            model.run { try await ServiceClient.service.unregister() }
+            UI.confirm("移除后台服务？", message: "设备设置与历史记录将保留。", accept: "移除", destructive: true, in: view.window) { [weak self] in
+                guard let self, self.model.connected, !self.model.homeRequested else { return }
+                self.model.run { try await ServiceClient.service.unregister() }
+            }
             return
         }
         do {
@@ -152,11 +163,25 @@ import ServiceManagement
         showSettings()
         editor?.refreshAvailability()
         unlock.isEnabled = !model.busy
-        state.stringValue = model.serviceName
-        indicator.contentTintColor = model.connected && !model.status.fault.isEmpty ? .systemOrange :
-            model.running && model.status.ready ? .hpActive : .tertiaryLabelColor
-        dhcp.stringValue = model.dhcpName
-        dhcpIndicator.contentTintColor = model.running && model.status.dhcpReady ? .hpActive : .tertiaryLabelColor
+        let running = model.running && model.status.ready
+        let faulty = model.connected && !model.status.fault.isEmpty
+        let serviceChanged = serviceOn != nil && serviceOn != running
+        serviceOn = running
+        if state.stringValue != model.serviceName {
+            if serviceChanged { state.crossfadeNextChange() }
+            state.stringValue = model.serviceName
+        }
+        serviceDot.set(faulty ? .systemOrange : running ? .hpActive : .tertiaryLabelColor, animated: serviceChanged, ripple: serviceChanged && running)
+        serviceTile.set("network", tint: Page.gateway.accent, prominent: running, animated: serviceChanged)
+        let allocating = model.running && model.status.dhcpReady
+        let dhcpChanged = dhcpOn != nil && dhcpOn != allocating
+        dhcpOn = allocating
+        if dhcp.stringValue != model.dhcpName {
+            if dhcpChanged { dhcp.crossfadeNextChange() }
+            dhcp.stringValue = model.dhcpName
+        }
+        dhcpDot.set(allocating ? .hpActive : .tertiaryLabelColor, animated: dhcpChanged, ripple: dhcpChanged && allocating)
+        dhcpTile.set("number", tint: Page.gateway.accent, prominent: allocating, animated: dhcpChanged)
         hardware.stringValue = model.connected && !model.status.vmMac.isEmpty ? "VM 网卡  " + model.status.vmMac.uppercased() : ""
         if model.connected { authorizationIssue = "" }
         let issue = model.connected ? model.status.fault : authorizationIssue
@@ -164,7 +189,11 @@ import ServiceManagement
             ? "当前显示后台设置。本机修改待应用，请解锁编辑并保存。"
             : "已保存到本机，尚未应用。"
         fault.stringValue = [issue, model.needsApply ? pending : ""].filter { !$0.isEmpty }.joined(separator:"\n")
-        fault.isHidden = fault.stringValue.isEmpty
+        let hide = fault.stringValue.isEmpty
+        if notice.isHidden != hide {
+            notice.isHidden = hide
+            if !hide { notice.revealContent(y: 8) }
+        }
         toggle.title = model.menu.dhcpTitle
         toggle.isEnabled = model.menu.dhcpAllowed && !model.busy && !model.isPreview
         if model.isPreview { install.isEnabled = false; install.title = "已授权"; return }

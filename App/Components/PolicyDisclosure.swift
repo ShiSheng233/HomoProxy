@@ -32,14 +32,14 @@ import AppKit
             header.topAnchor.constraint(equalTo: content.topAnchor),
             header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 22),
+            header.heightAnchor.constraint(equalToConstant: 34),
             viewport.topAnchor.constraint(equalTo: header.bottomAnchor),
             viewport.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             viewport.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             viewport.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             revealHeight
         ])
-        addPinned(Surface(content: content, padding: 16))
+        addPinned(Surface(content: content, padding: Inset.grid))
         header.setCollapsed(collapsed)
     }
     required init?(coder: NSCoder) { nil }
@@ -51,7 +51,7 @@ import AppKit
         group = next
         header.update(next)
         let items = rows()
-        let spacing: CGFloat = 12
+        let spacing: CGFloat = 8
         naturalHeight = items.reduce(CGFloat.zero) { $0 + ceil($1.fittingSize.height) + spacing }
         moveFocusToHeaderIfNeeded()
         grid?.removeFromSuperview()
@@ -160,7 +160,7 @@ import AppKit
         target = self
         action = #selector(toggle)
         focusRingType = .exterior
-        let name = UI.title(tag)
+        let name = UI.text(tag, 14, .semibold)
         let text: [NSTextField] = [name, type, path]
         for label in text {
             label.isSelectable = false
@@ -168,7 +168,11 @@ import AppKit
         }
         indicator.setAccessibilityElement(false)
         let line = UI.row([indicator.fixedWidth(15).fixedHeight(16), name, type, UI.spacer(), path], spacing: 8)
-        addPinned(line)
+        addPinned(line, inset: 0)
+        line.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        wantsLayer = true
+        layer?.cornerRadius = Radius.tile
+        layer?.cornerCurve = .continuous
         setAccessibilityRole(.disclosureTriangle)
         setAccessibilityLabel(tag)
     }
@@ -189,9 +193,18 @@ import AppKit
     }
 
     @objc private func toggle() { change(!collapsed) }
+    private var tracking: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { animateLayerColor("backgroundColor", to: resolved(.hpHover)) }
+    override func mouseExited(with event: NSEvent) { animateLayerColor("backgroundColor", to: NSColor.clear.cgColor, duration: Motion.Duration.exit) }
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill() }
 

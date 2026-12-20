@@ -23,6 +23,7 @@ import QuartzCore
     private var original = ""
     private var active: PolicyViewModel.Source = .saved
     private var picks = [String:String]()
+    private var shownSelection = [String:String]()
     private var columns = 3
     private var loaded = false
     private weak var profileEditor: ProfileScreen?
@@ -35,6 +36,8 @@ import QuartzCore
         get { searching ? searchFolded : folded }
         set { if searching { searchFolded = newValue } else { folded = newValue } }
     }
+
+    override var searchField: NSSearchField? { search }
 
     override func loadView() {
         super.loadView()
@@ -162,7 +165,8 @@ import QuartzCore
     private func edit() {
         guard view.window?.attachedSheet == nil else { return }
         let form = ProfileScreen(model,navigate)
-        form.preferredContentSize = NSSize(width:720,height:604)
+        form.usesWindowCanvas = true
+        form.preferredContentSize = NSSize(width:720,height:600)
         profileEditor = form
         presentAsSheet(form)
     }
@@ -216,7 +220,7 @@ import QuartzCore
         }
         if !visible.standalone.isEmpty {
             if standalone == nil || standaloneNodes != visible.standalone || standaloneColumns != columns || standalonePage != page(for: "") {
-                standalone = UI.card([UI.title("独立节点")] + grid(visible.standalone,group:nil),padding:16)
+                standalone = Surface(content: UI.column([UI.heading("circle.grid.2x2", "独立节点", tint: Page.profile.accent)] + grid(visible.standalone,group:nil), spacing: 10), padding: Inset.grid)
                 standaloneNodes = visible.standalone
                 standaloneColumns = columns
                 standalonePage = page(for: "")
@@ -224,7 +228,10 @@ import QuartzCore
             if let standalone { desired.append(standalone) }
         }
         if desired.isEmpty {
-            desired.append(UI.card([UI.text("没有匹配的节点",13,.regular,.secondaryLabelColor)]))
+            let empty = EmptyState(symbol: "magnifyingglass", title: searching ? "没有匹配的节点" : "暂无策略组",
+                                   message: searching ? "" : "编辑配置以导入 sing-box 配置")
+            empty.fixedHeight(220)
+            desired.append(UI.card([empty]))
         }
         let keep = Set(desired.map { ObjectIdentifier($0) })
         for old in body.arrangedSubviews where !keep.contains(ObjectIdentifier(old)) { old.removeFromSuperview() }
@@ -235,6 +242,7 @@ import QuartzCore
             if new { child.widthAnchor.constraint(equalTo:body.widthAnchor).isActive = true }
         }
         updateCollapseButton()
+        for group in visible.groups { shownSelection[group.tag] = group.nodes.first(where: \.selected)?.tag }
     }
 
     private func page(for key: String) -> Int {
@@ -260,7 +268,10 @@ import QuartzCore
             var tiles = [NSView]()
             for node in nodes.dropFirst(offset).prefix(columns) {
                 let selectable = group?.canSelect == true && !node.selected
-                let button = PolicyTile(node,selectable:selectable) { [weak self] in
+                let before = group.flatMap { shownSelection[$0.tag] }
+                let change: PolicyTile.Change = before == nil || group == nil ? .none :
+                    node.selected && before != node.tag ? .arrived : !node.selected && before == node.tag ? .left : .none
+                let button = PolicyTile(node,selectable:selectable,change:change) { [weak self] in
                     guard let self, let group, selectable, !self.model.busy else {return}
                     self.model.run {
                         try await self.model.selectNode(group:group.tag,node:node.tag)
@@ -275,13 +286,13 @@ import QuartzCore
                 tiles.append(button)
             }
             while tiles.count < columns { tiles.append(NSView()) }
-            let row = UI.row(tiles,spacing:10)
+            let row = UI.row(tiles,spacing:8)
             row.distribution = .fillEqually
-            rows.append(row.fixedHeight(64))
+            rows.append(row.fixedHeight(60))
         }
         if count > 1 {
-            let previous = ActionButton("",symbol:"chevron.left") { [weak self] in self?.go(to: index-1, for: key) }
-            let next = ActionButton("",symbol:"chevron.right") { [weak self] in self?.go(to: index+1, for: key) }
+            let previous = ActionButton("",symbol:"chevron.left",role:.icon) { [weak self] in self?.go(to: index-1, for: key) }
+            let next = ActionButton("",symbol:"chevron.right",role:.icon) { [weak self] in self?.go(to: index+1, for: key) }
             previous.isEnabled = index>0; next.isEnabled = index+1<count
             previous.setAccessibilityLabel("上一页");next.setAccessibilityLabel("下一页")
             rows.append(UI.row([UI.spacer(),previous,UI.text("\(index+1) / \(count)",12,.regular,.secondaryLabelColor),next]).fixedHeight(26))
@@ -317,46 +328,70 @@ private final class DisclosureObservation {
     }
 }
 
-@MainActor private final class PolicyTile: NSButton {
-    private let chosen:Bool
-    private let selectable:Bool
-    private let onSelect:()->Void
-    init(_ node:PolicyViewModel.Node,selectable:Bool,onSelect:@escaping ()->Void) {
-        self.chosen = node.selected; self.selectable = selectable; self.onSelect = onSelect
-        super.init(frame:.zero)
+/// A node in a group, in the spirit of Yacd's node grid. Hover tints it,
+/// a press sinks it, and a newly chosen node takes its accent with a pop.
+@MainActor private final class PolicyTile: Pressable {
+    private let chosen: Bool
+    private let selectable: Bool
+    private let change: Change
+    private let check = UI.symbol("checkmark.circle.fill", size: 15, tint: Page.profile.accent)
+    enum Change { case none, arrived, left }
+
+    init(_ node: PolicyViewModel.Node, selectable: Bool, change: Change, onSelect: @escaping () -> Void) {
+        self.chosen = node.selected; self.selectable = selectable; self.change = change
+        super.init(frame: .zero)
         let names: [String:String] = ["direct":"直连","block":"拦截","urltest":"自动选择","selector":"手动选择",
                                      "shadowsocks":"Shadowsocks","vmess":"VMess","trojan":"Trojan","hysteria2":"Hysteria 2"]
         let detail = node.path.isEmpty ? (names[node.kind] == node.tag ? node.kind.uppercased() : names[node.kind] ?? node.kind.uppercased()) : node.path.joined(separator:" → ")
-        title = ""; isBordered = false
-        setButtonType(.momentaryChange)
-        target = self; action = #selector(pick)
-        let name = UI.text(node.tag,14,.semibold,chosen ? Page.profile.accent : .labelColor)
+        onPress = selectable ? onSelect : nil
+        cornerRadius = Radius.tile
+        pressScale = 0.97
+        let name = UI.text(node.tag,13.5,.semibold,chosen ? Page.profile.accent : .labelColor)
         let kind = UI.text(detail,11,.regular,.secondaryLabelColor)
         kind.isHidden = detail == node.tag
         name.isSelectable = false; kind.isSelectable = false
-        var items: [NSView] = [UI.column([name,kind],spacing:4)]
-        if chosen {items.append(UI.symbol("checkmark.circle.fill",size:15,tint:Page.profile.accent).fixedWidth(18))}
-        let contents = UI.row(items,spacing:7)
-        addPinned(contents,inset:12)
-        fixedHeight(64)
+        var items: [NSView] = [UI.column([name,kind],spacing:3)]
+        if chosen { items.append(check.fixedWidth(18)) }
+        addPinned(UI.row(items,spacing:7),inset:12)
+        fixedHeight(60)
         toolTip = node.tag + "\n" + detail
         setAccessibilityLabel(node.tag + (chosen ? "，已选中" : ""))
-        if !selectable {setAccessibilityRole(.staticText)}
-        wantsLayer = true
-        layer?.cornerCurve = .continuous; layer?.cornerRadius = 11
+        if !selectable { setAccessibilityRole(.staticText) }
         layer?.borderWidth = chosen ? 1.4 : 0.7
-        updateColors()
+        applyColors(animated: false)
     }
     required init?(coder:NSCoder){nil}
-    override func hitTest(_ point:NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override var acceptsFirstResponder:Bool {selectable}
-    override func resetCursorRects() { if selectable { addCursorRect(bounds,cursor:.pointingHand) } }
-    override func viewDidChangeEffectiveAppearance() {super.viewDidChangeEffectiveAppearance();updateColors()}
-    private func updateColors() {
-        layer?.backgroundColor = (chosen ? Page.profile.accent.withAlphaComponent(0.105) : NSColor.labelColor.withAlphaComponent(0.033)).cgColor
-        layer?.borderColor = (chosen ? Page.profile.accent.withAlphaComponent(0.77) : NSColor.labelColor.withAlphaComponent(0.085)).cgColor
+
+    private var fillColor: NSColor { chosen ? Page.profile.accent.wash(0.1, dark: 0.18) : NSColor.labelColor.wash(0.033, dark: 0.05) }
+    private var edgeColor: NSColor { chosen ? Page.profile.accent.withAlphaComponent(0.75) : NSColor.labelColor.wash(0.085, dark: 0.12) }
+
+    private func applyColors(animated: Bool) {
+        restColor = fillColor
+        hoverColor = chosen ? Page.profile.accent.wash(0.14, dark: 0.24) : NSColor.labelColor.wash(0.06, dark: 0.09)
+        pressedColor = chosen ? Page.profile.accent.wash(0.18, dark: 0.28) : NSColor.labelColor.wash(0.09, dark: 0.13)
+        layer?.borderColor = resolved(edgeColor)
     }
-    @objc private func pick(){if selectable {onSelect()}}
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors(animated: false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, change != .none, allowsInteractionMotion else { return }
+        // Start from the other state and settle into this one.
+        let accentEdge = resolved(Page.profile.accent.withAlphaComponent(0.75))
+        let plainEdge = resolved(NSColor.labelColor.wash(0.085, dark: 0.12))
+        let accentFill = resolved(Page.profile.accent.wash(0.1, dark: 0.18))
+        let plainFill = resolved(NSColor.labelColor.wash(0.033, dark: 0.05))
+        let arriving = change == .arrived
+        layer?.add(Motion.basic("borderColor", from: arriving ? plainEdge : accentEdge, to: arriving ? accentEdge : plainEdge,
+                                duration: 0.28, curve: Motion.Curve.out), forKey: "edge")
+        layer?.add(Motion.basic("backgroundColor", from: arriving ? plainFill : accentFill, to: arriving ? accentFill : plainFill,
+                                duration: 0.28, curve: Motion.Curve.out), forKey: "fill")
+        if arriving { check.pop(from: 0.3, delay: 0.06) }
+    }
 }
 
 #if DEBUG

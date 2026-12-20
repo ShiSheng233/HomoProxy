@@ -5,6 +5,9 @@
   <key>BundleProgram</key><string>Contents/MacOS/homoproxyd</string>
   <key>ProgramArguments</key><array><string>homoproxyd</string><string>--serve</string></array>
   <key>AssociatedBundleIdentifiers</key><array><string>dev.shisheng.homoproxy</string></array>
+  <key>MachServices</key><dict>
+    <key>$(TeamIdentifierPrefix)dev.shisheng.homoproxy.packets</key><true/>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>

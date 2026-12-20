@@ -33,6 +33,35 @@ def validate_macho(binary):
           f"{binary.name} 最低系统版本或架构不正确")
 
 
+def validate_packet_service(launch, plugin):
+    # The two services must be separate children of one App Group. Only an
+    # unsigned test build may have no expanded TeamIdentifierPrefix.
+    services = launch.get("MachServices")
+    check(isinstance(services, dict) and len(services) == 1, "缺少本机代理通信服务")
+    name, enabled = next(iter(services.items()))
+    match = re.fullmatch(r"([A-Z0-9]{10})\." + re.escape(bundle_id) + r"\.packets", name)
+    check(match and enabled is True, "本机代理通信服务名称错误")
+    provider = plugin["NetworkExtension"].get("NEMachServiceName")
+    expected = f"{match[1]}.{bundle_id}.service"
+    check(provider == expected or (match[1] == "UNSIGNED00" and provider == bundle_id + ".service"),
+          "网络扩展与后台服务的应用组不一致")
+
+
+def validate_forwarder(binary):
+    # Reject a stale build even when the source project no longer declares
+    # the old Go archive. Check our own exported bridge and module markers.
+    image = binary.read_bytes()
+    check(not any(marker in image for marker in
+                  (b"HPTunnelStartFlow", b"HPTunnelInput", b"github.com/sagernet/sing-box")),
+          "网络扩展仍包含独立的代理内核")
+    project = (root / "project.yml").read_text()
+    check("libhptunnel" not in project and "SystemExtension/BridgingHeader.h" not in project
+          and not (root / "SystemExtension/BridgingHeader.h").exists(),
+          "网络扩展仍依赖旧版代理头文件或静态库")
+    for pattern in ("libhptunnel.*", "BridgingHeader.h"):
+        check(not any(extension.rglob(pattern)), "网络扩展打包了旧版代理文件")
+
+
 info = plist(contents / "Info.plist")
 plugin = plist(extension / "Info.plist")
 launch = plist(contents / "Library/LaunchDaemons" / (daemon_id + ".plist"))
@@ -45,6 +74,7 @@ check(launch["ProgramArguments"] == ["homoproxyd", "--serve"], "后台启动参�
 check(bundle_id in launch["AssociatedBundleIdentifiers"], "后台服务缺少所属应用")
 check(plugin["NetworkExtension"]["NEProviderClasses"]["com.apple.networkextension.packet-tunnel"] ==
       "HomoTunnel.PacketTunnelProvider", "未注册本机代理")
+validate_packet_service(launch, plugin)
 for name in ("App", "Tunnel"):
     for config, expected in (("Debug", "packet-tunnel-provider"),
                              ("Release", "packet-tunnel-provider-systemextension")):
@@ -55,6 +85,7 @@ for name in ("App", "Tunnel"):
 for binary in (contents / "MacOS" / info["CFBundleExecutable"],
                app / launch["BundleProgram"], extension / "MacOS" / plugin["CFBundleExecutable"]):
     validate_macho(binary)
+validate_forwarder(extension / "MacOS" / plugin["CFBundleExecutable"])
 for asset in ("vendors.tsv", "AppIcon.icns", "ThirdPartyNotices.txt"):
     check((contents / "Resources" / asset).stat().st_size > 10000, f"缺少资源 {asset}")
 check((contents / "Resources" / "ThirdPartyNotices.txt").read_bytes() ==

@@ -5,14 +5,15 @@ import AppKit
     private let search = NSSearchField()
     private let filter = NSSegmentedControl(labels:["全部","已接管","直连"],trackingMode:.selectOne,target:nil,action:nil)
     private let sort = NSPopUpButton()
-    private let table = NSTableView()
-    private let empty = UI.text("",13,.medium,.secondaryLabelColor)
+    private let table = GlideTable()
+    private let empty = EmptyState(symbol: "laptopcomputer.and.iphone", title: "暂无设备")
     private let panel = DeviceInspector()
     private let inspectorScroll = NSScrollView()
     private var inspectedMAC: String?
     private var initialized = false
     private var selecting = false
     private var order = [String]()
+    override var searchField: NSSearchField? { search }
 
     override func loadView() {
         super.loadView()
@@ -25,23 +26,27 @@ import AppKit
         let preferred = search.widthAnchor.constraint(equalToConstant:230)
         preferred.priority = .defaultLow; preferred.isActive = true
         filter.selectedSegment = 0; filter.target = self; filter.action = #selector(changeList)
+        filter.segmentDistribution = .fit
         sort.addItems(withTitles:["按 IP 排序","按名称排序","按最近活动排序"])
         sort.setAccessibilityLabel("设备排序")
         sort.target = self; sort.action = #selector(changeList)
         let create = ActionButton("添加",symbol:"plus") { [weak self] in self?.edit(nil) }
+        create.toolTip = "添加设备"
         titleActions = [create]
         let top = UI.row([filter,search,UI.spacer(),sort],spacing:8)
         let column = NSTableColumn(identifier:.init("device"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil; table.style = .plain
-        table.rowHeight = 56; table.intercellSpacing = NSSize(width:0,height:2)
-        table.selectionHighlightStyle = .none
-        table.backgroundColor = .clear
+        table.rowHeight = 58; table.intercellSpacing = NSSize(width:0,height:2)
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.selectionColor = Page.devices.accent.wash(0.13, dark: 0.22)
+        table.pillRadius = Radius.row
         table.delegate = self; table.dataSource = self
         table.target = self; table.doubleAction = #selector(editSelected)
         table.setAccessibilityLabel("家庭设备")
+        table.contextMenu = { [weak self] row in self?.menu(for: row) }
+        table.onSpace = { [weak self] in self?.toggleSelected() }
         let scroller = NSScrollView()
         scroller.scrollerStyle = .overlay
         scroller.autohidesScrollers = true
@@ -51,10 +56,15 @@ import AppKit
         table.autoresizingMask = [.width]
         scroller.documentView = table
         scroller.addSubview(empty)
+        empty.isHidden = true
         empty.translatesAutoresizingMaskIntoConstraints = false
-        empty.centerXAnchor.constraint(equalTo:scroller.centerXAnchor).isActive = true
-        empty.centerYAnchor.constraint(equalTo:scroller.centerYAnchor).isActive = true
-        let master = Surface(content: scroller, padding: 12)
+        NSLayoutConstraint.activate([
+            empty.leadingAnchor.constraint(equalTo:scroller.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo:scroller.trailingAnchor),
+            empty.topAnchor.constraint(equalTo:scroller.topAnchor),
+            empty.bottomAnchor.constraint(equalTo:scroller.bottomAnchor)
+        ])
+        let master = Surface(content: scroller, padding: Inset.list)
         let detail = Surface(content: inspectorScroll, padding: 20)
         inspectorScroll.scrollerStyle = .overlay
         inspectorScroll.autohidesScrollers = true
@@ -83,7 +93,7 @@ import AppKit
             document.widthAnchor.constraint(equalTo: clip.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: clip.heightAnchor), fill,
             master.leadingAnchor.constraint(equalTo: split.leadingAnchor),
-            master.widthAnchor.constraint(equalTo: split.widthAnchor, multiplier: 0.424),
+            master.widthAnchor.constraint(equalTo: split.widthAnchor, multiplier: 0.43),
             master.topAnchor.constraint(equalTo: split.topAnchor),
             master.bottomAnchor.constraint(equalTo: split.bottomAnchor),
             detail.leadingAnchor.constraint(equalTo: master.trailingAnchor, constant: 16),
@@ -141,8 +151,10 @@ import AppKit
         selecting = true
         defer { selecting = false }
         let ids = list.rows.map(\.mac)
-        empty.isHidden = !ids.isEmpty
-        empty.stringValue = list.totalCount == 0 ? "暂无设备" : "没有匹配的设备"
+        empty.set(symbol: list.totalCount == 0 ? "laptopcomputer.and.iphone" : "magnifyingglass",
+                  title: list.totalCount == 0 ? "暂无设备" : "没有匹配的设备",
+                  message: list.totalCount == 0 ? "设备领取地址后显示在这里" : "")
+        empty.show(ids.isEmpty)
         if force || order != ids {
             order = ids
             table.reloadData()
@@ -150,10 +162,11 @@ import AppKit
                 table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
                 table.scrollRowToVisible(index)
             } else { table.deselectAll(nil) }
+            table.placeSelection(animated: false)
         } else {
             table.enumerateAvailableRowViews { [weak self] view,i in
                 guard let self, self.list.rows.indices.contains(i) else { return }
-                (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i])
+                (view.view(atColumn:0) as? DeviceCell)?.set(self.list.rows[i], animated: true)
             }
         }
         showSelection()
@@ -174,7 +187,7 @@ import AppKit
         cell.identifier = key; cell.set(list.rows[row])
         return cell
     }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DeviceSelection() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PlainRow() }
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !selecting, list.rows.indices.contains(table.selectedRow) else { return }
         let item = list.rows[table.selectedRow]
@@ -183,6 +196,50 @@ import AppKit
         showSelection()
         panel.revealContent(x:6)
     }
+
+    private func menu(for index: Int) -> NSMenu? {
+        guard list.rows.indices.contains(index) else { return nil }
+        let row = list.rows[index]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ symbol: String, enabled: Bool = true, _ run: @escaping () -> Void) {
+            let item = MenuAction.item(title, symbol: symbol, run)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        add(row.policy.managed ? "改为直连" : "接管设备", row.policy.managed ? "arrow.uturn.backward" : "arrow.triangle.branch",
+            enabled: !model.busy) { [weak self] in self?.toggle(row) }
+        if row.policy.managed && !model.tags.isEmpty {
+            let outlets = NSMenu()
+            for tag in [""] + model.tags {
+                let item = MenuAction.item(tag.isEmpty ? "跟随全局" : tag, symbol: nil) { [weak self] in
+                    var policy = row.policy; policy.outbound = tag
+                    self?.change(row.mac, policy)
+                }
+                item.state = row.policy.outbound == tag ? .on : .off
+                outlets.addItem(item)
+            }
+            let parent = NSMenuItem(title: "出口", action: nil, keyEquivalent: "")
+            parent.image = NSImage(systemSymbolName: "arrow.up.forward.circle", accessibilityDescription: nil)
+            parent.submenu = outlets
+            menu.addItem(parent)
+        }
+        add("编辑…", "pencil", enabled: !model.busy) { [weak self] in self?.edit(row.record) }
+        menu.addItem(.separator())
+        add("拷贝 IP 地址", "doc.on.doc", enabled: !row.address.isEmpty) { UI.copy(row.address, label: "IP 地址") }
+        add("拷贝 MAC 地址", "doc.on.doc") { UI.copy(row.mac.uppercased(), label: "MAC 地址") }
+        return menu
+    }
+
+    private func toggleSelected() {
+        guard let row = list.selected, !model.busy else { NSSound.beep(); return }
+        toggle(row)
+    }
+    private func toggle(_ row: DevicesViewModel.Row) {
+        var policy = row.policy; policy.managed.toggle()
+        change(row.mac, policy)
+    }
+
     @objc private func editSelected() { if let row = list.selected { edit(row.record) } }
     private func change(_ mac: String, _ policy: Policy) {
         var next = model.workspace
@@ -195,17 +252,27 @@ import AppKit
             let value = next
             model.run {
                 _ = try await model.save(value)
-                if needsRefresh { self.panel.notice(model.reconnectNotice) }
+                if needsRefresh { UI.message(model.reconnectNotice) }
             }
         } catch { UI.message(error.localizedDescription,warning:true) }
     }
     private func edit(_ device: DeviceRecord?) {
+        guard view.window?.attachedSheet == nil else { return }
+        presentAsSheet(settingsSheet(for: device))
+    }
+
+    /// The gallery renders the same controls, values and layout as the editor.
+    func settingsSheet(for device: DeviceRecord?) -> FormSheet {
         let original = device.flatMap { model.settings.devices[$0.mac] } ?? Policy()
-        let mac = UI.field(device?.mac.uppercased() ?? "",placeholder:"00:11:22:33:44:55")
+        let mac = UI.field(device?.mac.uppercased() ?? "",placeholder:"00:11:22:33:44:55", width: 170)
+        mac.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         mac.isEditable = device == nil
-        let alias = UI.field(original.alias,placeholder:device?.hostname ?? "")
-        let fixed = UI.field(original.fixed,placeholder:"自动分配")
-        let managed = NSButton(checkboxWithTitle:"使用 VM 网关",target:nil,action:nil)
+        mac.isBezeled = device == nil
+        mac.drawsBackground = device == nil
+        let alias = UI.field(original.alias,placeholder:device?.hostname ?? "", width: 200)
+        let fixed = UI.field(original.fixed,placeholder:"自动分配", width: 140)
+        fixed.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let managed = NSSwitch()
         managed.state = original.managed ? .on : .off
         let icons: [String] = ["desktopcomputer","laptopcomputer","iphone","ipad","appletv","tv","gamecontroller","printer","hifispeaker","lightbulb","server.rack"]
         let names: [String] = ["电脑","笔记本","手机","平板","Apple TV","电视","游戏机","打印机","音箱","家居","服务器"]
@@ -219,19 +286,29 @@ import AppKit
         let node = NSPopUpButton()
         node.addItems(withTitles:["跟随全局"] + model.tags)
         node.selectItem(at:tags.firstIndex(of:original.outbound) ?? 0)
-        var fields: [(String,NSView)] = [("名称",alias),("图标",picker),("MAC 地址",mac)]
-        fields += [("固定 IPv4",fixed),("接管",managed),("默认出口",node)]
+        let fields: [(String,NSView)] = [("名称",alias),("图标",picker),("MAC 地址",mac),
+                                         ("固定 IPv4",fixed),("接管",managed),("默认出口",node)]
         var key = ""
         var value = Policy()
-        let ok = UI.edit(device == nil ? "添加设备" : "设备设置",content:UI.form(fields),width:384) {
-            guard let normalized = HardwareAddress.canonical(mac.stringValue) else { throw Validation.message("MAC 地址格式不正确。") }
-            if device == nil && model.devices.contains(where: { $0.mac == normalized }) { throw Validation.message("设备已存在。") }
-            if !fixed.stringValue.trimmed.isEmpty { _ = try IPv4(fixed.stringValue.trimmed) }
+        let devices = model.devices
+        return FormSheet(device == nil ? "添加设备" : "设备设置", symbol: device == nil ? "plus" : original.icon,
+                              tint: Page.devices.accent, fields: fields, width: 420) {
+            guard let normalized = HardwareAddress.canonical(mac.stringValue) else {
+                throw FormSheet.Invalid(message: "MAC 地址格式不正确。", field: mac)
+            }
+            if device == nil && devices.contains(where: { $0.mac == normalized }) {
+                throw FormSheet.Invalid(message: "设备已存在。", field: mac)
+            }
+            if !fixed.stringValue.trimmed.isEmpty {
+                do { _ = try IPv4(fixed.stringValue.trimmed) }
+                catch { throw FormSheet.Invalid(message: error.localizedDescription, field: fixed) }
+            }
             key = normalized
             value = Policy(alias:alias.stringValue.trimmed,icon:icons[picker.indexOfSelectedItem],fixed:fixed.stringValue.trimmed,
                            managed:managed.state == .on,outbound:tags[node.indexOfSelectedItem])
+        } completion: { [weak self] in
+            self?.change(key, value)
         }
-        if ok { change(key,value) }
     }
 }
 

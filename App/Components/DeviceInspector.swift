@@ -1,16 +1,6 @@
 import AppKit
 
-@MainActor final class DeviceSelection: NSTableRowView {
-    override var isSelected: Bool { didSet { needsDisplay = true } }
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
-    override func drawBackground(in dirtyRect: NSRect) {
-        guard isSelected else { return }
-        Page.devices.accent.withAlphaComponent(0.13).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 11, yRadius: 11).fill()
-    }
-}
-
-@MainActor private func speed(_ bytes: Double?) -> String {
+@MainActor func formatSpeed(_ bytes: Double?) -> String {
     guard let bytes, bytes.isFinite, bytes >= 0 else { return "—" }
     switch bytes {
     case 1_000_000_000...: return String(format: "%.1f GB/s", bytes / 1_000_000_000)
@@ -21,34 +11,62 @@ import AppKit
     }
 }
 
+/// A device row: tinted icon tile, name over address, rate over outbound.
 @MainActor final class DeviceCell: NSTableCellView {
-    private let icon = UI.symbol("desktopcomputer", size: 22)
+    private let tile = IconTile("desktopcomputer", size: 34, tint: Page.devices.accent)
     private let name = UI.text("", 13, .semibold)
-    private let address = UI.text("", 11, .regular, .secondaryLabelColor,mono:true)
-    private let rate = UI.text("", 12, .medium, mono:true)
-    private let state = UI.text("", 11, .regular, .secondaryLabelColor)
-    override init(frame:NSRect) {
-        super.init(frame:frame)
-        for label in [name,address,rate,state] { label.isSelectable = false }
+    private let address = UI.text("", 11, .regular, .secondaryLabelColor, mono: true)
+    private let rate = UI.text("", 12, .medium, mono: true)
+    private let outlet = Pill("", tint: .secondaryLabelColor, size: 10.5)
+    private var managed: Bool?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for label in [name, address, rate] { label.isSelectable = false }
+        rate.alignment = .right
+        let info = UI.column([name, address], spacing: 3)
+        info.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let trailing = NSStackView(views: [rate, outlet])
+        trailing.orientation = .vertical
+        trailing.alignment = .trailing
+        trailing.spacing = 4
+        trailing.setHuggingPriority(.defaultHigh, for: .horizontal)
+        info.setHuggingPriority(.defaultLow, for: .horizontal)
+        address.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         name.lineBreakMode = .byTruncatingTail
-        rate.alignment = .right; state.alignment = .right
-        let info = UI.column([name,address],spacing:4)
-        let detail = UI.column([rate,state],spacing:4).fixedWidth(80)
-        info.setContentHuggingPriority(.defaultLow, for:.horizontal)
-        let contents = UI.row([icon.fixedWidth(30),info,detail],spacing:8)
-        addPinned(contents,inset:10)
+        rate.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rate.setContentHuggingPriority(.required, for: .horizontal)
+        outlet.label.setContentCompressionResistancePriority(.init(800), for: .horizontal)
+        let contents = UI.row([tile, info, trailing], spacing: 11)
+        addSubview(contents)
+        contents.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            contents.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            contents.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            contents.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
     }
-    required init?(coder:NSCoder){nil}
-    func set(_ item: DevicesViewModel.Row) {
-        icon.image = NSImage(systemSymbolName:item.policy.icon,accessibilityDescription:nil)
-        icon.contentTintColor = item.policy.managed ? Page.devices.accent : .secondaryLabelColor
+    required init?(coder: NSCoder) { nil }
+
+    func set(_ item: DevicesViewModel.Row, animated: Bool = false) {
+        let isManaged = item.policy.managed
+        let flipped = managed != nil && managed != isManaged
+        managed = isManaged
+        tile.set(item.policy.icon, tint: isManaged ? Page.devices.accent : .secondaryLabelColor, prominent: isManaged,
+                 animated: animated)
+        if flipped && animated { tile.pop(from: 0.8) }
         name.stringValue = item.name
         address.stringValue = item.address.visible
-        rate.stringValue = item.policy.managed ? speed(item.downloadRate) : "直连"
-        state.stringValue = item.policy.managed ? item.summary : ""
-        if item.downloadRate == nil && item.policy.managed { rate.stringValue = "" }
-        rate.textColor = item.policy.managed ? .labelColor : .secondaryLabelColor
-        toolTip = [item.name,item.mac.uppercased(),item.summary].joined(separator:"\n")
+        if isManaged {
+            rate.stringValue = item.downloadRate == nil ? "" : formatSpeed(item.downloadRate)
+            rate.isHidden = rate.stringValue.isEmpty
+            outlet.set(item.summary, tint: Page.devices.accent)
+        } else {
+            rate.isHidden = true
+            outlet.set("直连", tint: .secondaryLabelColor)
+        }
+        toolTip = [item.name, item.mac.uppercased(), isManaged ? item.summary : "直连"].joined(separator: "\n")
         setAccessibilityLabel(toolTip)
     }
 }
@@ -59,27 +77,26 @@ import AppKit
     var onEdit: (() -> Void)?
     var onManaged: ((Bool) -> Void)?
     var onOutlet: ((String) -> Void)?
-    private let name = UI.text("",19,.semibold)
-    private let address = UI.text("",12,.regular,.secondaryLabelColor,mono:true)
-    private let icon = UI.symbol("desktopcomputer",size:34)
+    private let name = UI.text("", 19, .semibold)
+    private let address = UI.text("", 12, .regular, .secondaryLabelColor, mono: true)
+    private let tile = IconTile("desktopcomputer", size: 48, tint: Page.devices.accent)
     private let takeOver = NSSwitch()
+    private let takeOverLabel = UI.text("接管设备", 13, .medium)
+    private let takeOverHint = UI.text("", 11, .regular, .secondaryLabelColor)
     private let outlet = NSPopUpButton()
-    private let feedback = UI.text("",12,.medium,Page.devices.accent)
-    private let download = UI.text("—",21,.semibold,mono:true)
-    private let upload = UI.text("—",21,.semibold,mono:true)
-    private let connections = UI.text("—",21,.semibold,mono:true)
-    private let active = UI.text("",12,.regular,.secondaryLabelColor,mono:true)
-    private let labels = (0..<9).map { _ in UI.text("",12,.medium,mono:true) }
+    private let download = UI.text("—", 20, .semibold, mono: true)
+    private let upload = UI.text("—", 20, .semibold, mono: true)
+    private let connections = UI.text("—", 20, .semibold, mono: true)
+    private let active = UI.text("", 11, .regular, .secondaryLabelColor, mono: true)
+    private let labels = (0..<9).map { _ in UI.text("", 12, .medium, mono: true) }
     private lazy var edit = ActionButton("编辑") { [weak self] in self?.onEdit?() }
     private var selectedID: String?
     private var available = [String]()
-    private var noticeTask: Task<Void,Never>?
+    private var managedState: Bool?
 
-    override init(frame:NSRect) {
-        super.init(frame:frame)
-        // Long addresses and vendor names belong in the scrolling document.
-        // Keep the label readable even when the inspector narrows.
-        for field in labels + [name, address, feedback, active] {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for field in labels + [name, address] {
             field.cell?.usesSingleLineMode = false
             field.cell?.isScrollable = false
             field.cell?.wraps = true
@@ -87,107 +104,121 @@ import AppKit
             field.maximumNumberOfLines = 0
             field.setContentCompressionResistancePriority(.required, for: .vertical)
         }
+        for label in [takeOverLabel, takeOverHint] {
+            label.isSelectable = false
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         takeOver.target = self; takeOver.action = #selector(toggle)
         takeOver.setAccessibilityLabel("接管设备")
         outlet.target = self; outlet.action = #selector(choose)
         outlet.setAccessibilityLabel("代理出口")
-        outlet.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        outlet.widthAnchor.constraint(lessThanOrEqualToConstant:158).isActive = true
-        let title = UI.row([icon.fixedWidth(44),UI.column([name,address],spacing:3),edit])
-        let speeds = UI.row([metric("上传",upload, .hpPlum),metric("下载",download,.hpAmber)],spacing:12)
-        speeds.distribution = .fillEqually
-        let connection = UI.row([UI.text("活跃连接",12,.medium,.secondaryLabelColor),connections,UI.spacer(),active])
-        let fields = ["主机名","MAC 地址","网卡厂商","固定地址","IPv6","地址到期","最近活动","IPv4 接管","IPv6 接管"]
-        let info = fields.enumerated().map { i,label -> NSView in
-            let field = UI.text(label,12,.regular,.secondaryLabelColor)
-            field.setContentCompressionResistancePriority(.required,for:.horizontal)
-            labels[i].alignment = .right
-            return UI.row([field,UI.spacer(),labels[i]],spacing:6)
-        }
-        let details = UI.column(info,spacing:9)
+        outlet.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        outlet.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
+
+        let identity = UI.column([name, address], spacing: 3)
+        let title = UI.row([tile, identity, edit], spacing: 12)
+
+        let switchRow = UI.row([UI.column([takeOverLabel, takeOverHint], spacing: 2), UI.spacer(), takeOver], spacing: 10)
+        let outletRow = UI.row([UI.text("出口", 13, .regular, .secondaryLabelColor), UI.spacer(), outlet], spacing: 10)
+        let control = Surface(content: UI.column([switchRow, UI.hairline(), outletRow], spacing: 10), padding: 12, radius: 14)
+
+        let stats = UI.row([metric("下载", download, "arrow.down", Page.overview.accent),
+                            metric("上传", upload, "arrow.up", .hpPlum),
+                            metric("连接", connections, "point.3.connected.trianglepath.dotted", .secondaryLabelColor)], spacing: 10)
+        stats.distribution = .fillEqually
+
+        let fields = ["主机名", "MAC 地址", "网卡厂商", "固定地址", "IPv6", "地址到期", "最近活动", "IPv4 接管", "IPv6 接管"]
+        let info = UI.grouped(fields.enumerated().map { ($0.element, labels[$0.offset]) }, rowHeight: 28)
+        let section = UI.text("设备信息", 12, .semibold, .secondaryLabelColor)
+        section.isSelectable = false
         let flex = NSView()
-        flex.setContentHuggingPriority(.init(1),for:.vertical)
-        flex.heightAnchor.constraint(greaterThanOrEqualToConstant:0).isActive = true
-        let control = UI.row([UI.text("接管设备",13,.medium),takeOver,UI.spacer(),outlet])
-        feedback.isHidden = true
-        addPinned(UI.column([title,UI.separator(),control,feedback,UI.separator(),speeds,connection,
-                              UI.separator(),UI.text("设备信息",13,.semibold),details,flex],spacing:12))
+        flex.setContentHuggingPriority(.init(1), for: .vertical)
+        flex.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        let stack = UI.column([title, control, stats, active, section, info, flex], spacing: 14)
+        stack.setCustomSpacing(6, after: stats)
+        stack.setCustomSpacing(6, after: section)
+        stack.setCustomSpacing(18, after: active)
+        addPinned(stack)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private func metric(_ title: String, _ value: NSTextField, _ symbol: String, _ tint: NSColor) -> NSView {
+        let caption = UI.row([UI.symbol(symbol, size: 10, tint: tint).fixedWidth(12),
+                              UI.text(title, 11, .medium, .secondaryLabelColor)], spacing: 4)
+        value.setAccessibilityLabel(title)
+        let column = UI.column([caption, value], spacing: 4)
+        return Surface(content: column, padding: 10, radius: 12)
     }
 
-    private func metric(_ title:String,_ value:NSTextField,_ tint:NSColor)->NSStackView {
-        let image = UI.symbol(title == "上传" ? "arrow.up" : "arrow.down",size:12,tint:tint)
-        return UI.column([UI.row([image,UI.text(title,12,.medium,.secondaryLabelColor),UI.spacer()],spacing:5),value],spacing:5)
+    @objc private func toggle() {
+        tile.pop(from: 0.85)
+        onManaged?(takeOver.state == .on)
     }
-
-    required init?(coder:NSCoder){nil}
-    @objc private func toggle(){onManaged?(takeOver.state == .on)}
-    @objc private func choose(){
-        guard available.indices.contains(outlet.indexOfSelectedItem) else {return}
+    @objc private func choose() {
+        guard available.indices.contains(outlet.indexOfSelectedItem) else { return }
         onOutlet?(available[outlet.indexOfSelectedItem])
     }
 
-    func show(_ row:DevicesViewModel.Row?,model:HomeViewModel){
-        if row?.mac != selectedID {
-            feedback.isHidden = true
-            noticeTask?.cancel()
-            selectedID = row?.mac
-        }
+    func show(_ row: DevicesViewModel.Row?, model: HomeViewModel) {
+        let switched = row?.mac != selectedID
+        if switched { selectedID = row?.mac; managedState = nil }
         guard let row else {
             name.stringValue = "未选择设备"
             address.stringValue = ""
-            icon.image = NSImage(systemSymbolName:"rectangle.stack",accessibilityDescription:nil)
-            for field in labels + [upload,download,connections,active] {field.stringValue = "—"}
+            tile.set("rectangle.stack", tint: .secondaryLabelColor, prominent: false)
+            for field in labels + [upload, download, connections] { field.stringValue = "—" }
+            active.stringValue = ""
             takeOver.state = .off; takeOver.isEnabled = false; edit.isEnabled = false
+            takeOverHint.stringValue = ""
             outlet.isEnabled = false; outlet.select(nil)
             return
         }
         name.stringValue = row.name; name.toolTip = row.name
         address.stringValue = row.address.visible
-        icon.image = NSImage(systemSymbolName:row.policy.icon,accessibilityDescription:nil)
+        let managed = row.policy.managed
+        let changed = managedState != nil && managedState != managed
+        managedState = managed
+        tile.set(row.policy.icon, tint: managed ? Page.devices.accent : .secondaryLabelColor, prominent: managed,
+                 animated: changed)
         let options = [""] + model.tags
         if options != available {
             available = options
             outlet.removeAllItems()
             for tag in options {
-                outlet.menu?.addItem(NSMenuItem(title:tag.isEmpty ? "跟随全局" : tag,action:nil,keyEquivalent:""))
+                outlet.menu?.addItem(NSMenuItem(title: tag.isEmpty ? "跟随全局" : tag, action: nil, keyEquivalent: ""))
             }
         }
-        outlet.selectItem(at:options.firstIndex(of:row.policy.outbound) ?? 0)
-        outlet.isEnabled = !model.busy && row.policy.managed
+        outlet.selectItem(at: options.firstIndex(of: row.policy.outbound) ?? 0)
+        outlet.isEnabled = !model.busy && managed
         edit.isEnabled = !model.busy
-        takeOver.state = row.policy.managed ? .on : .off
+        takeOver.state = managed ? .on : .off
         takeOver.isEnabled = !model.busy
-        upload.stringValue = speed(row.uploadRate)
-        download.stringValue = speed(row.downloadRate)
+        let hint = managed ? "经 VM 网关代理" : "使用主路由器"
+        if takeOverHint.stringValue != hint {
+            if changed { takeOverHint.crossfadeNextChange() }
+            takeOverHint.stringValue = hint
+        }
+        upload.stringValue = formatSpeed(row.uploadRate)
+        download.stringValue = formatSpeed(row.downloadRate)
         if let tcp = row.tcp, let udp = row.udp {
             connections.stringValue = String(tcp + udp)
-            active.stringValue = "TCP \(tcp)   UDP \(udp)"
+            active.stringValue = "TCP \(tcp)    UDP \(udp)"
         } else {
             connections.stringValue = "—"
-            active.stringValue = !model.connected ? "状态未知" : row.policy.managed ? row.summary : "流量未经过网关"
+            active.stringValue = !model.connected ? "状态未知" : managed ? row.summary : "流量未经过网关"
         }
         let d = row.record
-        let v4 = !model.running ? "未确认" : !row.policy.managed ? (d.granted ? "等待重连" : "直连") :
+        let v4 = !model.running ? "未确认" : !managed ? (d.granted ? "等待重连" : "直连") :
             d.seen4 ? "已生效" : d.granted ? "已分配" : "等待重连"
-        let v6 = !model.running ? "未确认" : !row.policy.managed ? "直连" : !model.settings.ipv6 ? "已关闭" :
+        let v6 = !model.running ? "未确认" : !managed ? "直连" : !model.settings.ipv6 ? "已关闭" :
             d.seen6 ? "已生效" : d.advertised ? "已通知" : "未确认"
-        let values = [d.hostname.visible,row.mac.uppercased(),row.vendor,
+        let values = [d.hostname.visible, row.mac.uppercased(), row.vendor,
                       row.policy.fixed.isEmpty ? "未设置" : row.policy.fixed,
-                      d.ipv6?.first ?? "—",formatTime(d.expires),formatTime(d.lastSeen),v4,v6]
-        for (i,value) in values.enumerated(){
+                      d.ipv6?.first ?? "—", formatTime(d.expires), formatTime(d.lastSeen), v4, v6]
+        for (i, value) in values.enumerated() {
             labels[i].stringValue = value
-            labels[i].toolTip = i==4 ? d.ipv6?.joined(separator:"\n") : value
+            labels[i].toolTip = i == 4 ? d.ipv6?.joined(separator: "\n") : value
         }
-        for i in [7,8]{ labels[i].textColor = values[i]=="已生效" ? .hpActive : .labelColor }
-    }
-    func notice(_ message:String){
-        noticeTask?.cancel()
-        feedback.stringValue = message
-        feedback.isHidden = false
-        feedback.toolTip = message
-        noticeTask = Task { [weak self] in
-            try? await Task.sleep(for:.seconds(6))
-            if !Task.isCancelled { self?.feedback.isHidden = true }
-        }
+        for i in [7, 8] { labels[i].textColor = values[i] == "已生效" ? .hpActive : .labelColor }
     }
 }

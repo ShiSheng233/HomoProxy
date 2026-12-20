@@ -132,6 +132,7 @@ targets:
       - App/Services/ProfileStore.swift
       - Tests/ViewModelChecks.swift
       - Tests/DeviceChecks.swift
+      - Tests/ListChecks.swift
       - Tests/PolicyChecks.swift
       - Tests/WireChecks.swift
     dependencies:

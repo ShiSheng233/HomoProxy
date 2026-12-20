@@ -41,237 +41,264 @@ import AppKit
     #endif
 }
 
+/// One Tailscale endpoint. Collapsed, it is a single line: who this Mac is
+/// on the tailnet and whether it is connected. Expanded, the figures come
+/// first, then the network check and DERP regions beside the peers, then
+/// the remaining facts, each in its own titled group.
 @MainActor private final class TailnetPanel: NSView {
     let endpointTag: String
     private var data: HP_TailscaleNetwork?
+    private var shown: TailnetViewModel?
+    private let heading = UI.text("", 14, .semibold)
     private let subtitle = UI.text("", 12, .regular, .secondaryLabelColor)
     private let status = Pill()
-    private lazy var toggle = ActionButton("详情", symbol: "chevron.down") { [weak self] in
+    private lazy var toggle = ActionButton("", symbol: "chevron.down", role: .icon) { [weak self] in
         guard let self else { return }
         self.setExpanded(!self.expanded, animated: true)
     }
-    private let details = UI.column([], spacing: 10)
-    private let facts = UI.column([], spacing: 6)
-    private let check = UI.column([], spacing: 7)
-    private let peers = UI.column([], spacing: 7)
+    private let details = UI.column([], spacing: 14)
+    private let metrics = UI.row([], spacing: 8)
+    private let check = GroupSection("网络检查")
+    private let regions = GroupSection("DERP 地区")
+    private let peers = GroupSection("对端")
+    private let facts = GroupSection("网络信息")
     private var expanded = false
     private var peerPage = 0
     private var regionPage = 0
-    private let peerPageSize = 5
-    private let regionPageSize = 4
+    private let peerPageSize = 6
+    private let regionPageSize = 5
 
     init(tag: String) {
         self.endpointTag = tag
         super.init(frame: .zero)
-        let title = tag.isEmpty ? "Tailscale" : "Tailscale  " + tag
-        let heading = UI.text(title, 14, .semibold)
         heading.isSelectable = false
-        heading.toolTip = title
-        toggle.setAccessibilityLabel("展开" + title)
-        let labels = UI.column([heading, subtitle], spacing: 4)
+        let labels = UI.column([heading, subtitle], spacing: 3)
         labels.setHuggingPriority(.defaultLow, for: .horizontal)
+        toggle.setAccessibilityLabel("展开 Tailscale " + tag)
+        toggle.toolTip = "详情"
         let top = UI.row([IconTile("network", size: 30, tint: Page.profile.accent), labels, status, toggle], spacing: 10)
-        replace(details, with: [UI.hairline(), facts, check, peers])
+        metrics.distribution = .fillEqually
+        let left = UI.column([check, regions], spacing: 14)
+        let columns = UI.row([left, peers], spacing: 14)
+        columns.alignment = .top
+        columns.distribution = .fillEqually
+        for view in [metrics, columns, facts] as [NSView] {
+            details.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
+        }
         details.isHidden = true
-        addPinned(UI.card([top, details], padding: 14))
+        let stack = UI.column([top, details], spacing: 14)
+        addPinned(UI.card([stack], padding: 14))
     }
     required init?(coder: NSCoder) { nil }
 
+    private static func color(_ tone: TailnetViewModel.Tone) -> NSColor {
+        switch tone {
+        case .good: .hpActive
+        case .warning: .systemOrange
+        case .accent: Page.profile.accent
+        case .muted: .secondaryLabelColor
+        case .normal: .labelColor
+        }
+    }
+
     func update(_ network: HP_TailscaleNetwork) {
         guard network != data else { return }
-        let previous = data
         data = network
-        let running = network.state == "Running"
-        status.set(PolicyViewModel.tailscaleState(network.state),
-                   tint: running ? .hpActive : network.state == "NeedsLogin" ? .systemOrange : .secondaryLabelColor)
-        let preferred = PolicyViewModel.preferredDERP(network).map { "首选 DERP  " + $0 } ?? ""
-        let identity = [network.hostname, network.addresses.first ?? "", preferred].filter { !$0.isEmpty }
-        subtitle.isHidden = identity.isEmpty
-        let text = identity.joined(separator: "    ")
-        if subtitle.stringValue != text { subtitle.stringValue = text; subtitle.toolTip = text }
-        if expanded { refresh(network, previous: previous) }
+        let model = TailnetViewModel(network)
+        heading.stringValue = model.title
+        heading.toolTip = endpointTag.isEmpty ? "Tailscale" : "Tailscale  " + endpointTag
+        status.set(model.state, tint: Self.color(model.stateTone))
+        subtitle.isHidden = model.subtitle.isEmpty
+        if subtitle.stringValue != model.subtitle { subtitle.stringValue = model.subtitle; subtitle.toolTip = model.subtitle }
+        if expanded { refresh(model) }
+        shown = model
     }
 
     func setExpanded(_ value: Bool, animated: Bool) {
         guard expanded != value, let data else { return }
         expanded = value
         if animated { toggle.crossfadeNextChange() }
-        toggle.title = value ? "收起" : "详情"
-        toggle.setAccessibilityLabel((value ? "收起" : "展开") + " Tailscale " + endpointTag)
         toggle.image = NSImage(systemSymbolName: value ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
-        if value { refresh(data, previous: nil) }
+        toggle.toolTip = value ? "收起" : "详情"
+        toggle.setAccessibilityLabel((value ? "收起" : "展开") + " Tailscale " + endpointTag)
+        if value { shown = nil; refresh(TailnetViewModel(data)) }
         details.isHidden = !value
         if animated {
             layoutSubtreeIfNeeded()
-            if value { details.revealContent(y: 6) }
-            else { toggle.pop(from: 0.96) }
+            if value { details.revealSequence(details.arrangedSubviews.filter { !$0.isHidden }, y: 6, step: 0.04) }
+            else { toggle.pop(from: 0.9) }
         }
     }
 
-    private func replace(_ section: NSStackView, with children: [NSView]) {
-        for old in section.arrangedSubviews { old.removeFromSuperview() }
-        for child in children {
-            section.addArrangedSubview(child)
-            child.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
-        }
-        section.isHidden = children.isEmpty
+    // Live updates rebuild only the groups whose data changed, without motion.
+    private func refresh(_ model: TailnetViewModel) {
+        let old = shown
+        if old?.metrics != model.metrics || old?.facts != model.facts { displayMetrics(model) }
+        if old?.checks != model.checks || old?.nat != model.nat || old?.checkedAt != model.checkedAt { displayCheck(model) }
+        if old?.regions != model.regions { displayRegions(model) }
+        if old?.peers != model.peers || old?.totalPeers != model.totalPeers { displayPeers(model) }
+        if old?.facts != model.facts { displayFacts(model) }
+        shown = model
     }
 
-    // No transition for live updates. Compare each section independently.
-    private func refresh(_ network: HP_TailscaleNetwork, previous: HP_TailscaleNetwork?) {
-        if previous?.network != network.network || previous?.hostname != network.hostname ||
-            previous?.addresses != network.addresses || previous?.exitNode != network.exitNode ||
-            previous?.advertiseExitNode != network.advertiseExitNode || previous?.advertisedRoutes != network.advertisedRoutes {
-            var fields: [(String, NSView)] = []
-            func field(_ name: String, _ text: String) {
-                guard !text.isEmpty else { return }
-                let value = UI.text(text, 12, .medium)
-                value.toolTip = text
-                fields.append((name, value))
-            }
-            field("网络", network.network)
-            for (index, address) in network.addresses.enumerated() {
-                field(index == 0 ? "本机地址" : "", address)
-            }
-            field("使用的出口节点", network.exitNode)
-            if network.advertiseExitNode { field("本机提供出口", "已发布") }
-            field("已发布网段", network.advertisedRoutes.joined(separator: "、"))
-            replace(facts, with: fields.isEmpty ? [] : [UI.grouped(fields, rowHeight: 22)])
+    private func displayMetrics(_ model: TailnetViewModel) {
+        for old in metrics.arrangedSubviews { old.removeFromSuperview() }
+        // The peer count already heads its group; the network name earns
+        // the slot instead of a group of its own.
+        var figures = model.metrics.filter { $0.title != "对端" }
+        if let network = model.facts.first(where: { $0.label == "网络" }) {
+            figures.insert(.init(title: "网络", value: network.value, detail: nil, tone: .normal), at: 0)
         }
-        if previous?.report != network.report || previous?.hasReport != network.hasReport ||
-            previous?.homeDerp != network.homeDerp || previous?.state != network.state {
-            displayReport(network)
+        for metric in figures {
+            let tile = MetricTile()
+            tile.set(metric.title, metric.value, detail: metric.detail, tint: Self.color(metric.tone))
+            metrics.addArrangedSubview(tile)
         }
-        if previous?.peers != network.peers || previous?.totalPeers != network.totalPeers || previous?.state != network.state {
-            displayPeers(network)
-        }
+        metrics.isHidden = figures.isEmpty
     }
 
-    private func pager(_ title: String, page: Int, pages: Int, move: @escaping (Int) -> Void) -> NSView {
-        var header: [NSView] = [UI.text(title, 13, .semibold), UI.spacer()]
-        if pages > 1 {
-            func arrow(_ step: Int) -> NSButton {
-                let icon = step < 0 ? "chevron.left" : "chevron.right"
-                let button = ActionButton("", symbol: icon, role: .icon) { move(step) }
-                button.isEnabled = (0..<pages).contains(page + step)
-                button.setAccessibilityLabel((step < 0 ? "上一页" : "下一页") + title)
-                return button
-            }
-            header += [arrow(-1), UI.text("\(page + 1) / \(pages)", 12, .regular, .secondaryLabelColor), arrow(1)]
-        }
-        return UI.row(header)
-    }
-
-    private func displayReport(_ network: HP_TailscaleNetwork) {
-        guard network.state == "Running", network.hasReport, network.report.checkedAt > 0 else {
-            replace(check, with: [])
+    private func displayCheck(_ model: TailnetViewModel) {
+        guard !model.checks.isEmpty else {
+            check.isHidden = true
             return
         }
-        let report = network.report
-        func result(_ name: String, _ success: Bool) -> Pill {
-            Pill(name + (success ? " 可用" : " 未测通"), tint: success ? .hpActive : .secondaryLabelColor)
+        check.isHidden = false
+        let stamp = UI.text(model.checkedAt ?? "", 11, .regular, .tertiaryLabelColor)
+        stamp.isSelectable = false
+        check.setTrailing([stamp])
+        var items: [NSView] = []
+        for item in model.checks {
+            let mark = UI.symbol(item.ok ? "checkmark.circle.fill" : "xmark.circle", size: 12,
+                                 tint: item.ok ? .hpActive : .tertiaryLabelColor)
+            let name = UI.text(item.name, 12, .medium, item.ok ? .labelColor : .secondaryLabelColor)
+            name.isSelectable = false
+            let pair = UI.row([mark, name], spacing: 4)
+            pair.setAccessibilityElement(true)
+            pair.setAccessibilityLabel(item.name + (item.ok ? " 可用" : " 未测通"))
+            items.append(pair)
         }
-        let stamp = UI.text("最近检查  " + formatTime(report.checkedAt), 12, .medium, .secondaryLabelColor)
-        stamp.toolTip = stamp.stringValue
-        var rows: [NSView] = [UI.hairline(), UI.row([stamp, UI.spacer(), result("UDP", report.udp),
-                                                   result("IPv4", report.ipv4), result("IPv6", report.ipv6)], spacing: 6)]
-        if report.hasMappingVaries {
-            rows.append(UI.text(report.mappingVaries ? "NAT 映射随目标变化" : "NAT 映射一致",
-                                11, .regular, .secondaryLabelColor))
+        var rows: [NSView] = [UI.row(items + [UI.spacer()], spacing: 14)]
+        if let nat = model.nat {
+            let label = UI.text("NAT", 12, .regular, .secondaryLabelColor)
+            let value = UI.text(nat.replacingOccurrences(of: "NAT ", with: ""), 12, .medium)
+            label.isSelectable = false
+            rows.append(UI.row([label, UI.spacer(), value]))
         }
-        let count = report.regions.count
-        if count > 0 {
-            let pages = (count + regionPageSize - 1) / regionPageSize
-            regionPage = min(regionPage, pages - 1)
-            rows.append(pager("DERP 地区  \(count)", page: regionPage, pages: pages) { [weak self] step in
-                guard let self, let data = self.data else { return }
-                self.regionPage += step
-                self.displayReport(data)
-                self.check.revealContent(x: step > 0 ? 5 : -5)
-            })
-            rows.append(regionRow(nil, preferred: false))
-            for region in report.regions.dropFirst(regionPage * regionPageSize).prefix(regionPageSize) {
-                let preferred = !network.homeDerp.isEmpty && network.homeDerp.uppercased() == region.code.uppercased()
-                rows.append(regionRow(region, preferred: preferred))
-            }
-        }
-        replace(check, with: rows)
+        check.setRows(rows)
     }
 
-    private func regionRow(_ region: HP_DerpRegion?, preferred: Bool) -> NSView {
-        let name: String
-        let numbers: [String]
-        if let region {
-            let code = region.code.uppercased()
-            let label = [code, region.name].filter { !$0.isEmpty }.joined(separator: "  ")
-            name = label.isEmpty ? "#\(region.id)" : label
-            numbers = [region.latencyUs, region.v4Us, region.v6Us].map { PolicyViewModel.latency($0) ?? "—" }
-        } else {
-            name = "地区"
-            numbers = ["延迟", "IPv4", "IPv6"]
+    private func pager(page: Int, pages: Int, label: String, move: @escaping (Int) -> Void) -> [NSView] {
+        guard pages > 1 else { return [] }
+        func arrow(_ step: Int) -> NSButton {
+            let button = ActionButton("", symbol: step < 0 ? "chevron.left" : "chevron.right", role: .icon) { move(step) }
+            button.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+            button.isEnabled = (0..<pages).contains(page + step)
+            button.setAccessibilityLabel((step < 0 ? "上一页" : "下一页") + label)
+            return button
         }
-        let color: NSColor = preferred ? Page.profile.accent : region == nil ? .secondaryLabelColor : .labelColor
-        let size: CGFloat = region == nil ? 11 : 12
-        let label = UI.text(preferred ? name + "（首选）" : name, size, preferred ? .semibold : .regular, color)
-        label.toolTip = label.stringValue
-        var items: [NSView] = [label, UI.spacer()]
-        for number in numbers {
-            let value = UI.text(number, size, .medium, color, mono: region != nil)
-            value.alignment = .right
-            items.append(value.fixedWidth(80))
-        }
-        return UI.row(items, spacing: 6)
+        let count = UI.text("\(page + 1) / \(pages)", 11, .regular, .secondaryLabelColor, mono: true)
+        count.isSelectable = false
+        return [arrow(-1), count, arrow(1)]
     }
 
-    private func displayPeers(_ network: HP_TailscaleNetwork) {
-        guard !network.peers.isEmpty else {
-            replace(peers, with: [UI.text("暂无对端信息", 12, .regular, .secondaryLabelColor)])
+    private func displayRegions(_ model: TailnetViewModel) {
+        let all = model.regions
+        guard !all.isEmpty else {
+            regions.isHidden = true
             return
         }
-        let total = max(Int(network.totalPeers), network.peers.count)
-        let pages = (network.peers.count + peerPageSize - 1) / peerPageSize
+        regions.isHidden = false
+        let pages = (all.count + regionPageSize - 1) / regionPageSize
+        regionPage = min(regionPage, pages - 1)
+        regions.setTitle("DERP 地区  \(all.count)")
+        regions.setTrailing(pager(page: regionPage, pages: pages, label: "DERP 地区") { [weak self] step in
+            guard let self, let data = self.data else { return }
+            self.regionPage += step
+            self.displayRegions(TailnetViewModel(data))
+            self.regions.revealContent(x: step > 0 ? 5 : -5)
+        })
+        let rows = all.dropFirst(regionPage * regionPageSize).prefix(regionPageSize).map { region -> NSView in
+            let tint: NSColor = region.preferred ? Page.profile.accent : .labelColor
+            let code = UI.text(region.code.isEmpty ? "—" : region.code, 12, .semibold, tint, mono: true)
+            let name = UI.text(region.name, 12, .regular, .secondaryLabelColor)
+            name.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+            var items: [NSView] = [code.fixedWidth(38), name]
+            if region.preferred { items.append(Pill("首选", tint: Page.profile.accent, size: 10)) }
+            let bar = MeterBar(width: 56)
+            bar.fraction = CGFloat(region.fraction)
+            bar.tint = region.preferred ? Page.profile.accent : NSColor.labelColor.wash(0.32, dark: 0.4)
+            let latency = UI.text(region.latency, 12, .medium, tint, mono: true)
+            latency.alignment = .right
+            items += [UI.spacer(), bar, latency.fixedWidth(62)]
+            let row = UI.row(items, spacing: 8)
+            row.toolTip = "IPv4  \(region.v4)\nIPv6  \(region.v6)"
+            row.setAccessibilityElement(true)
+            row.setAccessibilityLabel("\(region.code) \(region.name)，延迟 \(region.latency)\(region.preferred ? "，首选" : "")")
+            return row
+        }
+        regions.setRows(Array(rows))
+    }
+
+    private func displayPeers(_ model: TailnetViewModel) {
+        let title = model.totalPeers > 0 ? "对端  \(model.onlinePeers) / \(model.totalPeers) 在线" : "对端"
+        peers.setTitle(title)
+        guard !model.peers.isEmpty else {
+            peers.setTrailing([])
+            let empty = UI.text("暂无对端信息", 12, .regular, .secondaryLabelColor)
+            peers.setRows([empty])
+            return
+        }
+        let pages = (model.peers.count + peerPageSize - 1) / peerPageSize
         peerPage = min(peerPage, pages - 1)
-        let title = total == network.peers.count ? "对端  \(total)" : "可见对端  \(network.peers.count) / \(total)"
-        var rows: [NSView] = [UI.hairline(), pager(title, page: peerPage, pages: pages) { [weak self] step in
+        peers.setTrailing(pager(page: peerPage, pages: pages, label: "对端") { [weak self] step in
             guard let self, let data = self.data else { return }
             self.peerPage += step
-            self.displayPeers(data)
+            self.displayPeers(TailnetViewModel(data))
             self.peers.revealContent(x: step > 0 ? 5 : -5)
-        }]
-        for peer in network.peers.dropFirst(peerPage * peerPageSize).prefix(peerPageSize) {
-            rows.append(UI.hairline())
-            rows.append(peerRow(peer, running: network.state == "Running"))
+        })
+        let rows = model.peers.dropFirst(peerPage * peerPageSize).prefix(peerPageSize).map { peer -> NSView in
+            let dot = UI.symbol("circle.fill", size: 7, tint: peer.online ? .hpActive : .quaternaryLabelColor)
+            let name = UI.text(peer.name, 13, .medium, peer.online ? .labelColor : .secondaryLabelColor)
+            name.toolTip = peer.name
+            let info = [peer.detail, peer.lastSeen ?? ""].filter { !$0.isEmpty }.joined(separator: "    ")
+            let detail = UI.text(info, 11, .regular, .secondaryLabelColor)
+            detail.toolTip = info
+            detail.isHidden = info.isEmpty
+            let summary = UI.column([name, detail], spacing: 2)
+            summary.setHuggingPriority(.init(1), for: .horizontal)
+            var items: [NSView] = [dot.fixedWidth(10), summary]
+            if peer.exitNode { items.append(Pill("出口节点", tint: .secondaryLabelColor, size: 10)) }
+            if let path = peer.path {
+                let badge = Pill(path, tint: Self.color(peer.pathTone), size: 10.5)
+                badge.toolTip = path
+                items.append(badge)
+            } else {
+                items.append(Pill(peer.state, tint: .tertiaryLabelColor, size: 10.5, strength: 0.08))
+            }
+            let row = UI.row(items, spacing: 8)
+            row.setAccessibilityElement(true)
+            row.setAccessibilityLabel([peer.name, peer.state, peer.path ?? ""].filter { !$0.isEmpty }.joined(separator: "，"))
+            return row
         }
-        replace(peers, with: rows)
+        peers.setRows(Array(rows))
     }
 
-    private func peerRow(_ peer: HP_TailscalePeer, running: Bool) -> NSView {
-        let name = peer.name.isEmpty ? (peer.addresses.first ?? "名称未知") : peer.name
-        let identity = UI.text(name + (peer.exitNode ? "（出口节点）" : ""), 13, .medium)
-        identity.toolTip = identity.stringValue
-        let addresses = peer.name.isEmpty ? Array(peer.addresses.dropFirst()) : peer.addresses
-        let seen = running && !peer.online && peer.lastSeen > 0 ? "上次在线 " + formatTime(peer.lastSeen) : ""
-        let text = ([peer.os] + addresses + [seen]).filter { !$0.isEmpty }.joined(separator: "    ")
-        let info = UI.text(text, 11, .regular, .secondaryLabelColor)
-        info.toolTip = text
-        info.isHidden = text.isEmpty
-        let summary = UI.column([identity, info], spacing: 3)
-        summary.setHuggingPriority(.defaultLow, for: .horizontal)
-        let state = UI.text(!running ? "状态未知" : peer.online ? "在线" : "离线", 12, .medium,
-                            running && peer.online ? .hpActive : .secondaryLabelColor)
-        state.isSelectable = false
-        state.setContentCompressionResistancePriority(.required, for: .horizontal)
-        state.alignment = .right
-        var columns: [NSView] = [summary, state.fixedWidth(54)]
-        // Reserve the same trailing column for a direct connection, a
-        // region badge, and a sleeping device with no observed path.
-        let pathSlot = UI.row([UI.spacer()], spacing: 0)
-        if let path = PolicyViewModel.peerPath(peer, connected: running) {
-            let badge = Pill(path, tint: peer.active && !peer.path.isEmpty ? Page.profile.accent : .secondaryLabelColor)
-            badge.toolTip = path
-            pathSlot.addArrangedSubview(badge)
+    private func displayFacts(_ model: TailnetViewModel) {
+        // The address already leads the figures above.
+        let shown = model.facts.filter { $0.label != "网络" && ($0.label != "本机地址" || model.metrics.first?.title != "本机地址") }
+        guard !shown.isEmpty else { facts.isHidden = true; return }
+        facts.isHidden = false
+        let rows = shown.map { fact -> NSView in
+            let label = UI.text(fact.label, 12, .regular, .secondaryLabelColor)
+            label.isSelectable = false
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let value = UI.text(fact.value, 12, .medium, mono: fact.value.first?.isNumber == true)
+            value.alignment = .right
+            value.maximumNumberOfLines = 0
+            value.toolTip = fact.value
+            return UI.row([label, UI.spacer(), value], spacing: 12)
         }
-        columns.append(pathSlot.fixedWidth(132))
-        return UI.row(columns, spacing: 12)
+        facts.setRows(rows)
     }
 }

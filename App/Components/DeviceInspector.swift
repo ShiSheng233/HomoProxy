@@ -86,6 +86,19 @@ private extension DevicesViewModel.Row {
     var onEdit: (() -> Void)?
     var onManaged: ((Bool) -> Void)?
     var onOutlet: ((String) -> Void)?
+    var onConnections: ((ConnectionsViewModel.DeviceFilter) -> Void)?
+    private var filter: ConnectionsViewModel.DeviceFilter?
+    private var activityShown: DeviceActivity?
+    private lazy var openConnections: ActionButton = {
+        let button = ActionButton("", symbol: "arrow.right.circle", role: .icon) { [weak self] in
+            guard let self, let filter = self.filter else { return }
+            self.onConnections?(filter)
+        }
+        button.toolTip = "在连接中查看"
+        button.setAccessibilityLabel("在连接中查看这台设备")
+        return button
+    }()
+    private lazy var activity = GroupSection("当前活动", trailing: [openConnections])
     private let name = UI.text("", 19, .semibold)
     private let address = UI.text("", 12, .regular, .secondaryLabelColor, mono: true)
     private let tile = IconTile("desktopcomputer", size: 48, tint: Page.devices.accent)
@@ -144,7 +157,7 @@ private extension DevicesViewModel.Row {
         let flex = NSView()
         flex.setContentHuggingPriority(.init(1), for: .vertical)
         flex.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
-        let stack = UI.column([title, control, stats, active, section, info, flex], spacing: 14)
+        let stack = UI.column([title, control, stats, active, activity, section, info, flex], spacing: 14)
         stack.setCustomSpacing(6, after: stats)
         stack.setCustomSpacing(6, after: section)
         stack.setCustomSpacing(18, after: active)
@@ -158,6 +171,36 @@ private extension DevicesViewModel.Row {
         value.setAccessibilityLabel(title)
         let column = UI.column([caption, value], spacing: 4)
         return Surface(content: column, padding: 10, radius: 12)
+    }
+
+    /// Top destinations of this device right now, with a way into the
+    /// connections page filtered to it.
+    private func showActivity(_ row: DevicesViewModel.Row, model: HomeViewModel) {
+        let next = ConnectionsViewModel.deviceFilter(for: row.record, policy: row.policy)
+        filter = next
+        let flows = model.running ? model.status.traffic.connections : []
+        let summary = ConnectionsViewModel.activity(flows: flows, addresses: next.addresses)
+        let visible = row.policy.managed && model.running
+        activity.isHidden = !visible
+        openConnections.isEnabled = summary.connections > 0
+        guard visible, summary != activityShown else { return }
+        activityShown = summary
+        guard !summary.topHosts.isEmpty else {
+            let none = UI.text("暂无连接", 12, .regular, .secondaryLabelColor)
+            none.isSelectable = false
+            activity.setRows([none])
+            return
+        }
+        activity.setRows(summary.topHosts.map { share in
+            let name = UI.text(share.name, 12, .medium)
+            name.toolTip = share.name
+            let bytes = UI.text(formatBytes(share.bytes), 11, .medium, .secondaryLabelColor, mono: true)
+            bytes.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let bar = MeterBar(height: 4)
+            bar.fraction = CGFloat(share.fraction)
+            bar.tint = Page.devices.accent
+            return UI.column([UI.row([name, UI.spacer(), bytes], spacing: 8), bar], spacing: 5)
+        })
     }
 
     @objc private func toggle() {
@@ -181,8 +224,12 @@ private extension DevicesViewModel.Row {
             takeOver.state = .off; takeOver.isEnabled = false; edit.isEnabled = false
             takeOverHint.stringValue = ""
             outlet.isEnabled = false; outlet.select(nil)
+            filter = nil
+            activityShown = nil
+            activity.isHidden = true
             return
         }
+        showActivity(row, model: model)
         name.stringValue = row.name; name.toolTip = row.name
         address.stringValue = row.address.visible
         let managed = row.policy.managed

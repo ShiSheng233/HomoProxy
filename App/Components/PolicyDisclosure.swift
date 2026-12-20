@@ -14,6 +14,17 @@ import AppKit
     private var position: Double
     private var lastFrame: Double?
     private(set) var collapsed: Bool
+    /// Latency test for this group. The button sits beside the header, not
+    /// inside it, so it keeps its own focus and click target.
+    var onTest: (() -> Void)? { didSet { test.isHidden = onTest == nil } }
+    private lazy var test: ActionButton = {
+        let button = ActionButton("", symbol: "bolt", role: .icon) { [weak self] in self?.onTest?() }
+        button.toolTip = "测速"
+        button.setAccessibilityLabel("测速")
+        button.isHidden = true
+        return button
+    }()
+    private let spinner = NSProgressIndicator()
 
     init(tag: String, collapsed: Bool, change: @escaping (Bool) -> Void) {
         self.collapsed = collapsed
@@ -23,6 +34,19 @@ import AppKit
         let content = NSView()
         content.addSubview(header)
         content.addSubview(viewport)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        let accessory = NSView()
+        accessory.addSubview(test)
+        accessory.addSubview(spinner)
+        for view in [test, spinner] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.centerXAnchor.constraint(equalTo: accessory.centerXAnchor).isActive = true
+            view.centerYAnchor.constraint(equalTo: accessory.centerYAnchor).isActive = true
+        }
+        content.addSubview(accessory)
+        accessory.translatesAutoresizingMaskIntoConstraints = false
         header.translatesAutoresizingMaskIntoConstraints = false
         viewport.translatesAutoresizingMaskIntoConstraints = false
         viewport.wantsLayer = true
@@ -31,16 +55,30 @@ import AppKit
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: content.topAnchor),
             header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: 34),
+            accessory.leadingAnchor.constraint(equalTo: header.trailingAnchor, constant: 2),
+            accessory.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            accessory.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            accessory.heightAnchor.constraint(equalToConstant: 28),
             viewport.topAnchor.constraint(equalTo: header.bottomAnchor),
             viewport.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             viewport.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             viewport.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             revealHeight
         ])
+        accessoryWidth = accessory.widthAnchor.constraint(equalToConstant: 0)
+        accessoryWidth.isActive = true
         addPinned(Surface(content: content, padding: Inset.grid))
         header.setCollapsed(collapsed)
+    }
+    private var accessoryWidth: NSLayoutConstraint!
+
+    /// Shows a spinner in place of the bolt while this group is testing.
+    func setTesting(_ testing: Bool, available: Bool) {
+        accessoryWidth.constant = available ? 28 : 0
+        test.isHidden = !available || testing
+        test.isEnabled = available
+        if testing { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
     required init?(coder: NSCoder) { nil }
 
@@ -179,8 +217,9 @@ import AppKit
     required init?(coder: NSCoder) { nil }
 
     func update(_ group: PolicyViewModel.Group) {
-        type.stringValue = group.kind == "selector" ? "手动选择" : "自动选择"
-        type.isHidden = type.stringValue == group.tag
+        // Selectable tiles already say "manual"; only explain automatic groups.
+        type.stringValue = group.kind == "selector" ? "" : "自动选择"
+        type.isHidden = type.stringValue.isEmpty || type.stringValue == group.tag
         path.stringValue = group.path.isEmpty ? "未选择" : group.path.joined(separator: " → ")
         setAccessibilityLabel(groupTag + "，" + path.stringValue)
         setCollapsed(collapsed)

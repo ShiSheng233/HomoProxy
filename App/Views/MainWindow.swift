@@ -37,7 +37,8 @@ import AppKit
         if !model.isPreview { win.setFrameAutosaveName("HomoProxyWindow") }
         content.view = canvas
         ToastCenter.shared.host = canvas
-        canvas.onTintChange = { [weak sidebar] tint in sidebar?.transitionTint = tint }
+        sidebar.field = canvas
+        canvas.onFieldChange = { [weak sidebar] in sidebar?.fieldChanged() }
         let item = NSSplitViewItem(sidebarWithViewController: sidebar)
         item.minimumThickness = 190; item.maximumThickness = 260; item.canCollapse = true
         item.preferredThicknessFraction = 0.21
@@ -57,10 +58,11 @@ import AppKit
         let animate = switching && !model.isPreview && canvas.allowsInteractionMotion
         let forward = (Page.allCases.firstIndex(of:page) ?? 0) > (Page.allCases.firstIndex(of:current) ?? 0)
         if let screen, cached[page] === screen { screen.render(force: false); return }
-        current = page
         if !model.isPreview { UserDefaults.standard.set(page.rawValue, forKey: Self.lastPage) }
+        let anchors = (from: sidebar.anchor(for: current), to: sidebar.anchor(for: page))
+        current = page
         sidebar.mark(page, animated: animate)
-        canvas.change(to:page, animated:animate)
+        canvas.change(to:page, animated:animate, from:anchors.from, to:anchors.to)
         window?.title = page.rawValue
         if window?.attachedSheet == nil, let field = window?.firstResponder as? NSView, field.isDescendant(of: canvas) {
             window?.makeFirstResponder(nil)
@@ -97,8 +99,8 @@ import AppKit
         if animate {
             canvas.layoutSubtreeIfNeeded()
             let parts = next.motionParts
-            if parts.isEmpty { next.view.revealContent(y: forward ? -10 : 10, page: true) }
-            else { next.view.revealSequence(parts, y: forward ? -10 : 10) }
+            if parts.isEmpty { next.view.revealContent(y: forward ? -6 : 6, page: true) }
+            else { next.view.revealSequence(parts, y: forward ? -6 : 6, step: 0.045) }
         }
     }
 
@@ -162,7 +164,7 @@ import AppKit
     func beginSample(to page: Page) {
         guard model.isPreview else { return }
         sidebar.beginGlideSample()
-        canvas.beginSample(to:page)
+        canvas.beginSample(to:page, from:sidebar.anchor(for:current), to:sidebar.anchor(for:page))
         show(page)
     }
     func sampleTransition(at fraction:Double) {
@@ -283,8 +285,19 @@ import AppKit
     let footer = SidebarFooter()
     private var badges: [Page: String] = [:]
     private var alerts: Set<Page> = []
-    var transitionTint: PageTint? {
-        didSet { tintView.transitionTint = transitionTint; tintView.needsDisplay = true }
+    weak var field: AmbientCanvas? {
+        didSet { tintView.field = field }
+    }
+    func fieldChanged() { tintView.needsDisplay = true }
+
+    /// The center of a page's row in window coordinates, where a tab
+    /// change starts or ends its color drop.
+    func anchor(for page: Page) -> NSPoint? {
+        guard isViewLoaded, view.window != nil, !view.isHiddenOrHasHiddenAncestor, view.bounds.width > 40,
+              let row = Page.allCases.firstIndex(of: page), row < table.numberOfRows else { return nil }
+        let rect = table.rect(ofRow: row)
+        guard !rect.isEmpty else { return nil }
+        return table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
     }
     var choose: ((Page) -> Void)?
     private var syncing = false
@@ -474,9 +487,12 @@ import AppKit
     }
 }
 
+/// The sidebar shows the same color field as the page, so the bands line
+/// up across the divider at rest and during a tab change. It keeps a little
+/// of the sidebar material showing through.
 @MainActor private final class SidebarTint:NSView {
     var page: Page = .overview
-    var transitionTint: PageTint?
+    weak var field: AmbientCanvas?
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -484,8 +500,13 @@ import AppKit
     }
 
     override func draw(_ dirtyRect:NSRect) {
-        let tint = transitionTint ?? PageTint(page, dark:isDarkAppearance)
-        let shades = [tint.top.withAlphaComponent(0.46), tint.top.withAlphaComponent(0.18), tint.bottom.withAlphaComponent(0.25)]
-        NSGradient(colors:shades)?.draw(in:bounds,angle:-70)
+        NSColor(white: isDarkAppearance ? 0.103 : 0.944, alpha: 0.6).setFill()
+        dirtyRect.fill(using: .sourceOver)
+        if let field, let context = NSGraphicsContext.current?.cgContext {
+            field.paintField(in: context, view: self, dirty: dirtyRect, opacity: 0.94)
+        } else {
+            let tint = PageTint(page, dark:isDarkAppearance)
+            NSGradient(colors:[tint.top.withAlphaComponent(0.5), tint.bottom.withAlphaComponent(0.3)])?.draw(in:bounds,angle:-70)
+        }
     }
 }

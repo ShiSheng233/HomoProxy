@@ -6,6 +6,8 @@ struct Workspace: Codable, Equatable {
     struct Applied: Codable, Equatable {
         let settings: GatewaySettings
         let profile: String
+        var fileRouting: Bool?
+        var allowEndpointAccess: Bool?
     }
     var settings = GatewaySettings()
     var profile = ProxyProfile.direct
@@ -13,7 +15,9 @@ struct Workspace: Codable, Equatable {
     var autoUpdate = false
     var updated: Date?
     var previousProfile: String?
-    var removeSubscriptionInbounds: Bool?
+    // Local approvals belong to this exact document, never to a remote URL.
+    var fileRouting: Bool?
+    var allowEndpointAccess: Bool?
     var pendingBaseline: Applied?
 }
 
@@ -76,7 +80,7 @@ enum Subscription {
                 data.append(byte)
             }
             guard let text = String(data: data, encoding: .utf8) else { throw Validation.message("订阅内容需要使用 UTF-8 编码。") }
-            return try ProxyProfile(text).json
+            return text
         } catch let e as Validation { throw e }
         catch { throw Validation.message("无法更新订阅，请检查网络或订阅有效期。") }
     }

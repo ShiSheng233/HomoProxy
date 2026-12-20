@@ -34,9 +34,8 @@ import Foundation
             expect((try? copy.validated()) == nil, "invalid DNS \(ip)")
         }
         let withInbound = try ProxyProfile(#"{"outbounds":[{"type":"direct","tag":"direct"}],"inbounds":[{"type":"tun"}]}"#)
-        expect((try? withInbound.prepared(removingInbounds:false)) == nil, "inbound consent")
-        let clean = try withInbound.prepared(removingInbounds:true)
-        expect(clean.removed && !clean.text.contains("inbounds"), "inbound removal")
+        expect(withInbound.json.contains("inbounds"), "preserve original inbound")
+        expect(!withInbound.effectiveJSON.contains("inbounds"), "managed inbound must not reach the engine")
         let mac = "00:aa:bb:cd:df:00"
         copy = base
         copy.devices[mac] = Policy(fixed:base.router)
@@ -44,7 +43,8 @@ import Foundation
         copy.devices[mac] = Policy(managed:true, outbound:"node")
         let profile = try ProxyProfile(ProxyProfile.direct)
         expect((try? profile.validateReferences(copy)) == nil, "missing node")
-        expect((try? ProxyProfile("{}")) == nil, "empty profile")
+        expect((try? ProxyProfile("{}").tags) == ["direct"], "empty local profile uses direct")
+        expect((try? ProfileReview.validateSubscription("{}")) == nil, "empty subscription must not replace a profile")
         let decoded = try JSONDecoder().decode(GatewaySettings.self, from: JSONEncoder().encode(copy))
         expect(decoded == copy, "JSON round trip")
         expect(DeviceRecord(mac:mac).routeSummary(Policy(managed:true)) == "等待重新连接", "pending ACK")

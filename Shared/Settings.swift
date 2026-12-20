@@ -144,35 +144,32 @@ struct ProxyProfile {
     }
     """
     let json: String
+    let effectiveJSON: String
     let tags: [String]
+    let accessSummary: String?
+    private let fileRouting: Bool
 
-    init(_ source: String) throws {
-        guard source.utf8.count <= 2_097_152, let value = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any],
-              let outputs = value["outbounds"] as? [[String: Any]], !outputs.isEmpty else {
-            throw Validation.message("请选择包含 outbounds 的 sing-box JSON 配置，大小不超过 2 MB。")
+    init(_ source: String, fileRouting: Bool = false) throws {
+        let review = try ProfileReview(source, fileRouting: fileRouting)
+        if let problem = review.notes.first(where: \.blocking) {
+            throw Validation.message("\(problem.path)  \(problem.reason)")
         }
-        tags = try outputs.map { item in
-            guard let tag = item["tag"] as? String, !tag.isEmpty, item["type"] is String else {
-                throw Validation.message("每个出口必须提供 type 和唯一的 tag。")
-            }
-            return tag
-        }
-        guard Set(tags).count == tags.count else { throw Validation.message("节点名称重复。") }
         json = source
+        effectiveJSON = review.effectiveJSON
+        tags = review.tags
+        accessSummary = review.accessSummary
+        self.fileRouting = fileRouting
     }
-    func prepared(removingInbounds consent: Bool) throws -> (text: String, removed: Bool) {
-        guard var doc = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let items = doc["inbounds"] as? [Any], !items.isEmpty else { return (json, false) }
-        guard consent else { throw Validation.message("新订阅包含网络入口，请先预览并确认。") }
-        doc.removeValue(forKey: "inbounds")
-        let clean = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        return (String(decoding: clean, as: UTF8.self), true)
-    }
+
     func validateReferences(_ settings: GatewaySettings) throws {
-        let used = settings.devices.values.map(\.outbound) + settings.rules.map(\.outbound) +
-            Array(settings.selections.keys) + Array(settings.selections.values)
-        if let missing = used.first(where: { !$0.isEmpty && !tags.contains($0) }) {
-            throw Validation.message("新配置缺少正在使用的「\(missing)」。已保留上次配置。")
+        var used = Array(settings.selections.keys) + Array(settings.selections.values)
+        if !fileRouting {
+            used += settings.devices.values.map(\.outbound)
+            used += settings.rules.map(\.outbound)
+        }
+        let available = Set(tags)
+        if used.contains(where: { !$0.isEmpty && !available.contains($0) }) {
+            throw Validation.message("新配置缺少设备、规则或策略组正在使用的出口。已保留上次配置。")
         }
     }
 }

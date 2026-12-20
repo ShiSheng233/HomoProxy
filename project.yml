@@ -111,16 +111,6 @@ targets:
         PRODUCT_MODULE_NAME: HomoTunnel
         INFOPLIST_FILE: Configs/Tunnel.plist
         SKIP_INSTALL: YES
-        SWIFT_OBJC_BRIDGING_HEADER: SystemExtension/BridgingHeader.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build"
-        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/.build/libhptunnel.a" -framework Network -framework Foundation -framework CoreFoundation -framework Security -framework IOKit -framework SystemConfiguration -lresolv'
-    preBuildScripts:
-      - name: Compile sing-box
-        basedOnDependencyAnalysis: false
-        script: '"$SRCROOT/Scripts/build-go.sh" tunnel'
-        outputFiles:
-          - $(SRCROOT)/.build/libhptunnel.h
-          - $(SRCROOT)/.build/libhptunnel.a
   ViewModelChecks:
     type: tool
     platform: macOS
@@ -133,6 +123,8 @@ targets:
       - Tests/ViewModelChecks.swift
       - Tests/DeviceChecks.swift
       - Tests/ListChecks.swift
+      - Tests/ProfileSourceChecks.swift
+      - Tests/ProfileReviewChecks.swift
       - Tests/PolicyChecks.swift
       - Tests/WireChecks.swift
     dependencies:

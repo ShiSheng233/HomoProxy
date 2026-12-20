@@ -1,106 +1,179 @@
 import AppKit
+import QuartzCore
 
-private struct GatewayRate {
-    let time: TimeInterval
-    let upload: Double
-    let download: Double
-}
+// MARK: - Network path
 
-/// Counters come from the gateway. Reset the baseline when the worker restarts
-/// or the overview returns after a gap instead of plotting a misleading spike.
-private struct RateHistory {
-    private var previous: (time: TimeInterval, upload: Int64, download: Int64)?
-    private(set) var samples: [GatewayRate] = []
+/// Devices → VM gateway → main router → internet, drawn as one line. It is
+/// still at rest. When the household service comes up because someone
+/// started it, a single light travels the line once.
+@MainActor private final class NetworkPath: NSView {
+    struct Node {
+        var symbol: String
+        var title: String
+        var detail: String
+        var tint: NSColor
+        var active: Bool
+    }
+    private var tiles: [IconTile] = []
+    private var titles: [NSTextField] = []
+    private var details: [NSTextField] = []
+    private var links: [Bool] = []
+    private var row: NSStackView?
 
-    mutating func update(_ traffic: HP_Traffic, live: Bool, sampleTime: TimeInterval) {
-        guard live else {
-            previous = nil
-            samples.removeAll(keepingCapacity: true)
-            return
+    init(count: Int) {
+        super.init(frame: .zero)
+        var columns: [NSView] = []
+        for _ in 0..<count {
+            let tile = IconTile("circle", size: 36, tint: Page.overview.accent)
+            let title = UI.text("", 12, .semibold)
+            let detail = UI.text("", 11, .regular, .secondaryLabelColor, mono: true)
+            for label in [title, detail] {
+                label.alignment = .center
+                label.isSelectable = false
+                label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            }
+            let column = NSStackView(views: [tile, title, detail])
+            column.orientation = .vertical
+            column.alignment = .centerX
+            column.spacing = 4
+            column.setCustomSpacing(8, after: tile)
+            tiles.append(tile); titles.append(title); details.append(detail)
+            columns.append(column)
         }
-        let now = sampleTime
-        let up = max(Int64(0), traffic.uploadBytes)
-        let down = max(Int64(0), traffic.downloadBytes)
-        if let previous {
-            let interval = now - previous.time
-            if interval > 4 || up < previous.upload || down < previous.download {
-                samples.removeAll(keepingCapacity: true)
+        let row = NSStackView(views: columns)
+        row.orientation = .horizontal
+        row.distribution = .equalCentering
+        row.alignment = .top
+        self.row = row
+        addPinned(row)
+        links = Array(repeating: false, count: max(0, count - 1))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ nodes: [Node], links next: [Bool]) {
+        for (i, node) in nodes.enumerated() where i < tiles.count {
+            tiles[i].set(node.symbol, tint: node.active ? node.tint : .secondaryLabelColor, prominent: node.active)
+            titles[i].stringValue = node.title
+            details[i].stringValue = node.detail
+            details[i].toolTip = node.detail
+        }
+        if next != links { links = next; needsDisplay = true }
+        setAccessibilityLabel(nodes.map { "\($0.title) \($0.detail)" }.joined(separator: "，"))
+    }
+
+    private func centers() -> [NSPoint] {
+        tiles.map { tile in
+            let frame = convert(tile.bounds, from: tile)
+            return NSPoint(x: frame.midX, y: frame.midY)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let points = centers()
+        guard points.count > 1 else { return }
+        for i in 0..<(points.count - 1) {
+            let start = NSPoint(x: points[i].x + 28, y: points[i].y)
+            let end = NSPoint(x: points[i + 1].x - 28, y: points[i].y)
+            guard end.x > start.x else { continue }
+            let path = NSBezierPath()
+            path.move(to: start); path.line(to: end)
+            path.lineWidth = 2
+            path.lineCapStyle = .round
+            if links.indices.contains(i) && links[i] {
+                NSGradient(starting: Page.overview.accent.withAlphaComponent(0.85), ending: Page.overview.accent.withAlphaComponent(0.45))?
+                    .draw(in: NSBezierPath(roundedRect: NSRect(x: start.x, y: start.y - 1, width: end.x - start.x, height: 2), xRadius: 1, yRadius: 1), angle: 0)
+                let head = NSBezierPath()
+                head.move(to: NSPoint(x: end.x - 5, y: end.y + 4))
+                head.line(to: end)
+                head.line(to: NSPoint(x: end.x - 5, y: end.y - 4))
+                head.lineWidth = 2; head.lineCapStyle = .round; head.lineJoinStyle = .round
+                Page.overview.accent.withAlphaComponent(0.5).setStroke()
+                head.stroke()
             } else {
-                // The menu and local proxy can cause extra renders between
-                // the gateway's once-per-second status deliveries.
-                guard interval >= 0.8 else { return }
-                if up == previous.upload && down == previous.download && interval < 1.5 { return }
-                let rate = GatewayRate(time: now, upload: Double(up - previous.upload) / interval,
-                                       download: Double(down - previous.download) / interval)
-                samples.append(rate)
-                samples.removeAll { now - $0.time > 60 }
+                path.setLineDash([3, 5], count: 2, phase: 0)
+                NSColor.tertiaryLabelColor.setStroke()
+                path.stroke()
             }
         }
-        previous = (now, up, down)
     }
 
-    #if DEBUG
-    static func previewSamples() -> [GatewayRate] {
-        let up: [Double] = [
-            0.32, 0.41, 0.37, 0.51, 1.64, 1.18, 1.59, 0.62, 0.69, 0.71,
-            0.26, 0.34, 0.38, 0.61, 0.4, 0.6, 1.93, 1.38, 1.27, 0.48,
-            0.53, 0.49, 0.92, 0.85, 1.57, 1.18, 1.41, 0.51, 0.45, 0.61, 0.784
-        ]
-        let down: [Double] = [
-            2.31, 2.4, 1.96, 2.27, 2.28, 2.74, 5.12, 4.75, 5.32, 3.32,
-            3.1, 3.34, 2.71, 3.15, 5.41, 5.14, 6.69, 7.26, 5.84, 4.31,
-            4.28, 3.04, 3.33, 3.04, 2.96, 3.56, 5.17, 5.74, 5.21, 4.98, 4.28
-        ]
-        var points: [GatewayRate] = []
-        for index in up.indices {
-            let sample = GatewayRate(time: Double(index) * 2, upload: up[index] * 1_000_000,
-                                     download: down[index] * 1_000_000)
-            points.append(sample)
-        }
-        return points
-    }
-    #endif
-}
-
-private enum RateScale {
-    static let units: [String] = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"]
-
-    static func format(_ rate: Double) -> (number: String, unit: String) {
-        var value = rate
-        var index = 0
-        while value >= 999.5 && index < units.count - 1 {
-            value /= 1000
-            index += 1
-        }
-        let precision: String
-        if index == 0 || value >= 99.95 { precision = "%.0f" }
-        else if value >= 9.995 { precision = "%.1f" }
-        else { precision = "%.2f" }
-        return (String(format: precision, value), units[index])
-    }
-
-    static func ceiling(for peak: Double) -> Double {
-        let magnitude = pow(10.0, floor(log10(max(1.0, peak))))
-        let steps: [Double] = [1, 2, 3, 4, 5, 6, 8, 10]
-        for step in steps where step * magnitude >= peak { return step * magnitude }
-        return 10 * magnitude
+    /// One pass of light from the first node to the last.
+    func beam() {
+        guard allowsInteractionMotion, !Motion.reduced, let layer = self.layer ?? { wantsLayer = true; return self.layer }() else { return }
+        let points = centers()
+        guard let first = points.first, let last = points.last else { return }
+        let dot = CALayer()
+        dot.bounds = CGRect(x: 0, y: 0, width: 10, height: 10)
+        dot.cornerRadius = 5
+        dot.backgroundColor = resolved(Page.overview.accent)
+        dot.shadowColor = resolved(Page.overview.accent)
+        dot.shadowOpacity = 0.9
+        dot.shadowRadius = 6
+        dot.shadowOffset = .zero
+        dot.position = last
+        layer.addSublayer(dot)
+        let travel = Motion.basic("position.x", from: first.x + 30, to: last.x - 30, duration: 1.1, curve: Motion.Curve.inOut)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, 1, 1, 0]
+        fade.keyTimes = [0, 0.15, 0.8, 1]
+        fade.duration = 1.1
+        let group = CAAnimationGroup()
+        group.animations = [travel, fade]
+        group.duration = 1.1
+        dot.position = CGPoint(x: last.x - 30, y: first.y)
+        dot.opacity = 0
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { dot.removeFromSuperlayer() }
+        dot.add(group, forKey: "beam")
+        CATransaction.commit()
     }
 }
+
+// MARK: - Rate plot
 
 @MainActor private final class RatePlot: NSView {
     static let uploadTint = NSColor.hpPlum
     static let downloadTint = Page.overview.accent
     var samples: [GatewayRate] = [] { didSet { needsDisplay = true } }
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    private var area: NSRect { NSRect(x: 4, y: 22, width: bounds.width - 74, height: bounds.height - 31) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseMoved(with event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
+        hoverX = area.contains(NSPoint(x: x, y: area.midY)) && !samples.isEmpty ? x : nil
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hoverX = nil
+        needsDisplay = true
+    }
+
+    private func point(_ sample: GatewayRate, _ key: KeyPath<GatewayRate, Double>, last: GatewayRate, ceiling: Double) -> NSPoint {
+        let age = (last.time - sample.time) / 60
+        return NSPoint(x: area.maxX - area.width * CGFloat(age), y: area.minY + area.height * CGFloat(sample[keyPath: key] / ceiling))
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        let area = NSRect(x: 4, y: 22, width: bounds.width - 74, height: bounds.height - 31)
+        let area = self.area
         guard area.width > 0, area.height > 0 else { return }
         var peak = 0.0
         for point in samples { peak = max(peak, point.upload, point.download) }
         let ceiling = RateScale.ceiling(for: max(4.0, peak))
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor
+            .foregroundColor: NSColor.tertiaryLabelColor
         ]
         let grid = NSBezierPath()
         for i in 0...4 {
@@ -108,89 +181,139 @@ private enum RateScale {
             grid.move(to: NSPoint(x: area.minX, y: y))
             grid.line(to: NSPoint(x: area.maxX, y: y))
             if !samples.isEmpty {
-                let tick = ceiling * Double(i) / 4
-                let value = RateScale.format(tick)
-                let text = i == 0 ? "0" : value.number + " " + value.unit
-                let label = NSAttributedString(string: text, attributes: attributes)
-                let position = NSPoint(x: bounds.maxX - label.size().width, y: y - label.size().height / 2)
-                label.draw(at: position)
+                let value = RateScale.format(ceiling * Double(i) / 4)
+                let label = NSAttributedString(string: i == 0 ? "0" : value.number + " " + value.unit, attributes: attributes)
+                label.draw(at: NSPoint(x: bounds.maxX - label.size().width, y: y - label.size().height / 2))
             }
         }
         let ages: [String] = ["60 秒前", "45 秒前", "30 秒前", "15 秒前", "现在"]
         for (i, age) in ages.enumerated() {
             let x = area.minX + CGFloat(i) * area.width / 4
-            grid.move(to: NSPoint(x: x, y: area.minY))
-            grid.line(to: NSPoint(x: x, y: area.maxY))
             let label = NSAttributedString(string: age, attributes: attributes)
             let offset = min(area.maxX - label.size().width, x - label.size().width / 2)
             label.draw(at: NSPoint(x: max(0, offset), y: 0))
         }
-        NSColor.labelColor.withAlphaComponent(0.13).setStroke()
-        grid.lineWidth = 0.65
-        grid.setLineDash([2, 3], count: 2, phase: 0)
+        NSColor.labelColor.withAlphaComponent(0.08).setStroke()
+        grid.lineWidth = 0.6
         grid.stroke()
-        guard !samples.isEmpty else { return }
-        drawSeries(\.download, color: Self.downloadTint, in: area, ceiling: ceiling)
-        drawSeries(\.upload, color: Self.uploadTint, in: area, ceiling: ceiling)
+        guard let last = samples.last else { return }
+        drawSeries(\.download, color: Self.downloadTint, last: last, ceiling: ceiling)
+        drawSeries(\.upload, color: Self.uploadTint, last: last, ceiling: ceiling)
+        if let hoverX { drawReadout(at: hoverX, last: last, ceiling: ceiling) }
     }
 
-    private func drawSeries(_ key: KeyPath<GatewayRate, Double>, color: NSColor, in area: NSRect, ceiling: Double) {
-        guard let last = samples.last else { return }
+    /// Monotone cubic interpolation keeps the curve smooth without dipping
+    /// below zero or overshooting a peak.
+    private func smooth(_ points: [NSPoint]) -> NSBezierPath {
         let path = NSBezierPath()
-        var startX = area.minX
-        for (index, sample) in samples.enumerated() {
-            let age = (last.time - sample.time) / 60
-            let x = area.maxX - area.width * CGFloat(age)
-            let y = area.minY + area.height * CGFloat(sample[keyPath: key] / ceiling)
-            let point = NSPoint(x: x, y: y)
-            if index == 0 {
-                startX = x
-                path.move(to: point)
-            } else {
-                path.line(to: point)
-            }
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard points.count > 2 else { points.dropFirst().forEach { path.line(to: $0) }; return path }
+        let n = points.count
+        var slopes = [CGFloat](repeating: 0, count: n)
+        var deltas = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = points[i + 1].x - points[i].x
+            deltas[i] = dx == 0 ? 0 : (points[i + 1].y - points[i].y) / dx
         }
-        let end = path.currentPoint
-        let fill = NSBezierPath()
-        fill.append(path)
+        slopes[0] = deltas[0]; slopes[n - 1] = deltas[n - 2]
+        for i in 1..<(n - 1) { slopes[i] = deltas[i - 1] * deltas[i] <= 0 ? 0 : (deltas[i - 1] + deltas[i]) / 2 }
+        for i in 0..<(n - 1) where deltas[i] != 0 {
+            let a = slopes[i] / deltas[i], b = slopes[i + 1] / deltas[i]
+            let s = a * a + b * b
+            if s > 9 { let t = 3 / sqrt(s); slopes[i] = t * a * deltas[i]; slopes[i + 1] = t * b * deltas[i] }
+        }
+        for i in 0..<(n - 1) {
+            let dx = (points[i + 1].x - points[i].x) / 3
+            path.curve(to: points[i + 1], controlPoint1: NSPoint(x: points[i].x + dx, y: points[i].y + slopes[i] * dx),
+                       controlPoint2: NSPoint(x: points[i + 1].x - dx, y: points[i + 1].y - slopes[i + 1] * dx))
+        }
+        return path
+    }
+
+    private func drawSeries(_ key: KeyPath<GatewayRate, Double>, color: NSColor, last: GatewayRate, ceiling: Double) {
+        let points = samples.map { point($0, key, last: last, ceiling: ceiling) }
+        guard let start = points.first, let end = points.last else { return }
+        let path = smooth(points)
+        let fill = path.copy() as! NSBezierPath
         fill.line(to: NSPoint(x: end.x, y: area.minY))
-        fill.line(to: NSPoint(x: startX, y: area.minY))
+        fill.line(to: NSPoint(x: start.x, y: area.minY))
         fill.close()
-        let top = color.withAlphaComponent(0.23)
-        let bottom = color.withAlphaComponent(0.015)
-        NSGradient(starting: top, ending: bottom)?.draw(in: fill, angle: -90)
+        NSGradient(starting: color.withAlphaComponent(0.24), ending: color.withAlphaComponent(0.0))?.draw(in: fill, angle: -90)
         path.lineWidth = 2
         path.lineJoinStyle = .round
         path.lineCapStyle = .round
         color.setStroke()
         path.stroke()
+        color.withAlphaComponent(0.22).setFill()
+        NSBezierPath(ovalIn: NSRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)).fill()
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: end.x - 2.5, y: end.y - 2.5, width: 5, height: 5)).fill()
     }
+
+    private func drawReadout(at x: CGFloat, last: GatewayRate, ceiling: Double) {
+        let nearest = samples.min { abs(point($0, \.download, last: last, ceiling: ceiling).x - x) < abs(point($1, \.download, last: last, ceiling: ceiling).x - x) }
+        guard let sample = nearest else { return }
+        let down = point(sample, \.download, last: last, ceiling: ceiling)
+        let up = point(sample, \.upload, last: last, ceiling: ceiling)
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: down.x, y: area.minY)); line.line(to: NSPoint(x: down.x, y: area.maxY))
+        line.lineWidth = 1
+        NSColor.labelColor.withAlphaComponent(0.18).setStroke()
+        line.stroke()
+        for (p, color) in [(down, Self.downloadTint), (up, Self.uploadTint)] {
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(ovalIn: NSRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)).fill()
+            color.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7))
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+        let age = Int((last.time - sample.time).rounded())
+        let d = RateScale.format(sample.download), u = RateScale.format(sample.upload)
+        let text = NSMutableAttributedString()
+        let strong: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        let weak: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
+        text.append(NSAttributedString(string: age == 0 ? "现在\n" : "\(age) 秒前\n", attributes: weak))
+        text.append(NSAttributedString(string: "↓ \(d.number) \(d.unit)\n", attributes: strong))
+        text.append(NSAttributedString(string: "↑ \(u.number) \(u.unit)", attributes: strong))
+        let size = text.boundingRect(with: NSSize(width: 200, height: 100), options: .usesLineFragmentOrigin).size
+        var box = NSRect(x: down.x + 10, y: area.maxY - size.height - 14, width: size.width + 16, height: size.height + 12)
+        if box.maxX > area.maxX { box.origin.x = down.x - 10 - box.width }
+        let bubble = NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.92).setFill()
+        bubble.fill()
+        NSColor.labelColor.withAlphaComponent(0.1).setStroke()
+        bubble.lineWidth = 0.5
+        bubble.stroke()
+        text.draw(with: box.insetBy(dx: 8, dy: 6), options: .usesLineFragmentOrigin)
+    }
 }
+
+// MARK: - Readings and activity
 
 @MainActor private final class RateReading {
     let row: NSStackView
-    private let number = UI.text("—", 26, .semibold, mono: true)
+    private let number = UI.text("—", 28, .semibold, mono: true)
     private let unit = UI.text("", 12, .medium, .secondaryLabelColor)
 
     init(_ name: String, symbol: String, color: NSColor) {
-        let icon = UI.symbol(symbol, size: 14, tint: color).fixedWidth(15)
-        let title = UI.text(name, 13, .semibold, color)
+        let icon = UI.symbol(symbol, size: 11, tint: color).fixedWidth(13)
+        let title = UI.text(name, 12, .semibold, color)
+        title.isSelectable = false
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
         let caption = UI.row([icon, title], spacing: 3)
         let reading = UI.row([number, unit], spacing: 3)
         reading.alignment = .firstBaseline
-        row = UI.row([caption, reading], spacing: 8)
-        row.setContentHuggingPriority(.required, for: .horizontal)
+        number.setContentCompressionResistancePriority(.required, for: .horizontal)
+        unit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        row = UI.column([caption, reading], spacing: 1, fill: false)
+        row.setHuggingPriority(.required, for: .horizontal)
         number.setAccessibilityLabel(name + "速率")
     }
 
     func display(_ rate: Double?) {
-        guard let rate else {
-            number.stringValue = "—"
-            unit.stringValue = ""
-            return
-        }
+        guard let rate else { number.stringValue = "—"; unit.stringValue = ""; return }
         let value = RateScale.format(rate)
         number.stringValue = value.number
         unit.stringValue = value.unit
@@ -199,57 +322,54 @@ private enum RateScale {
 
 @MainActor private final class ActivityLine {
     let row: NSStackView
-    private let icon = UI.symbol("desktopcomputer", size: 17, tint: .secondaryLabelColor)
+    private let tile = IconTile("desktopcomputer", size: 28, tint: Page.devices.accent, prominent: false)
     private let title = UI.text("", 13, .medium)
     private let detail = UI.text("", 11, .regular, .secondaryLabelColor)
-    private let trailing = UI.text("", 12, .medium, .secondaryLabelColor, mono: true)
+    private let trailing: Pill
+    private let tint: NSColor
 
     init(device: Bool) {
+        tint = device ? Page.devices.accent : Page.connections.accent
+        trailing = Pill("", tint: tint, size: 11)
+        title.isSelectable = false
+        detail.isSelectable = false
         let labels = UI.column([title, detail], spacing: 2)
+        labels.setHuggingPriority(.defaultLow, for: .horizontal)
         var views: [NSView] = []
-        if device { views.append(icon.fixedWidth(24)) }
+        if device { views.append(tile) }
         views.append(labels)
         views.append(trailing)
-        row = UI.row(views, spacing: 9)
+        row = UI.row(views, spacing: 10)
         row.fixedHeight(34)
-        trailing.alignment = .right
-        trailing.setContentHuggingPriority(.required, for: .horizontal)
-        trailing.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        trailing.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.34).isActive = true
+        trailing.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.38).isActive = true
     }
 
-    func show(_ name: String, detail: String, result: String, symbol: String? = nil) {
+    func show(_ line: OverviewViewModel.ActivityLine) {
         row.isHidden = false
-        title.stringValue = name
-        title.toolTip = name
-        self.detail.stringValue = detail
-        trailing.stringValue = result
-        trailing.toolTip = result
-        if let symbol {
-            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        }
+        title.stringValue = line.title
+        title.toolTip = line.title
+        detail.stringValue = line.detail
+        trailing.set(line.trailing, tint: tint)
+        if let symbol = line.symbol { tile.set(symbol, tint: Page.devices.accent, prominent: false) }
     }
 }
 
 @MainActor private final class ActivityPanel {
     let card: Surface
     let lines: [ActivityLine]
-    private let count = UI.text("", 14, .medium, .secondaryLabelColor, mono: true)
-    private let empty = UI.text("", 13, .regular, .secondaryLabelColor)
+    private let count = UI.text("", 13, .semibold, .secondaryLabelColor, mono: true)
+    private let empty: EmptyState
 
-    init(_ name: String, device: Bool, action: @escaping () -> Void) {
-        let open = ActionButton("", symbol: "chevron.right", block: action)
-        open.isBordered = false
-        open.imagePosition = .imageOnly
-        open.contentTintColor = .secondaryLabelColor
-        open.fixedWidth(22).fixedHeight(22)
-        open.setAccessibilityLabel("查看" + name)
-        let heading = UI.row([UI.title(name), count, UI.spacer(), open], spacing: 7)
+    init(_ name: String, symbol: String, tint: NSColor, device: Bool, action: @escaping () -> Void) {
+        let chevron = UI.symbol("chevron.right", size: 11, tint: .tertiaryLabelColor)
+        let heading = UI.heading(symbol, name, tint: tint, trailing: [count, chevron])
         lines = (0..<3).map { _ in ActivityLine(device: device) }
-        let rows: [NSView] = lines.map { $0.row }
-        let list = UI.column(rows, spacing: 9)
+        let list = UI.column(lines.map { $0.row }, spacing: 8)
+        empty = EmptyState(symbol: device ? "laptopcomputer.and.iphone" : "point.3.connected.trianglepath.dotted",
+                           title: device ? "暂无接入设备" : "暂无活跃连接")
+        empty.isHidden = true
         let body = NSView()
-        body.fixedHeight(120)
+        body.fixedHeight(118)
         body.addSubview(list)
         body.addSubview(empty)
         list.translatesAutoresizingMaskIntoConstraints = false
@@ -258,19 +378,26 @@ private enum RateScale {
             list.leadingAnchor.constraint(equalTo: body.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             list.topAnchor.constraint(equalTo: body.topAnchor),
-            empty.centerXAnchor.constraint(equalTo: body.centerXAnchor),
-            empty.centerYAnchor.constraint(equalTo: body.centerYAnchor)
+            empty.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            empty.topAnchor.constraint(equalTo: body.topAnchor),
+            empty.bottomAnchor.constraint(equalTo: body.bottomAnchor)
         ])
-        card = UI.card([heading, body], padding: 16)
+        card = UI.card([heading, body], padding: Inset.card)
+        card.onPress = action
+        card.setAccessibilityLabel("查看" + name)
     }
 
-    func update(total: Int64?, visible: Int, placeholder: String) {
+    func update(total: Int64?, lines items: [OverviewViewModel.ActivityLine], placeholder: String) {
         count.stringValue = total.map { String($0) } ?? ""
-        empty.stringValue = placeholder
-        empty.isHidden = visible > 0
-        for (index, line) in lines.enumerated() { line.row.isHidden = index >= visible }
+        empty.show(items.isEmpty)
+        for (index, line) in lines.enumerated() {
+            if items.indices.contains(index) { line.show(items[index]) } else { line.row.isHidden = true }
+        }
     }
 }
+
+// MARK: - Screen
 
 @MainActor final class OverviewScreen: Screen {
     private var loaded = false
@@ -279,45 +406,36 @@ private enum RateScale {
     private let download = RateReading("下载", symbol: "arrow.down", color: RatePlot.downloadTint)
     private let plot = RatePlot()
     private let waiting = UI.text("", 12, .medium, .secondaryLabelColor)
-    private let addresses: [NSTextField] = (0..<4).map { _ in UI.text("—", 14, .semibold, mono: true) }
-    private let dhcp = UI.text("", 12, .medium)
-    private let ipv6 = UI.text("", 12, .medium)
+    private let path = NetworkPath(count: 4)
+    private let dhcp = Pill("", tint: .secondaryLabelColor)
+    private let ipv6 = Pill("", tint: .secondaryLabelColor)
     private let issue = UI.text("", 13, .medium)
-    private lazy var devices = ActivityPanel("网关设备", device: true) { [weak self] in self?.navigate(.devices) }
-    private lazy var connections = ActivityPanel("活跃连接", device: false) { [weak self] in self?.navigate(.connections) }
-    private lazy var warning: NSStackView = {
-        let icon = UI.symbol("exclamationmark.triangle.fill", size: 14, tint: .systemOrange)
-        let inspect = ActionButton("", symbol: "chevron.right") { [weak self] in self?.navigate(.logs) }
-        inspect.isBordered = false
-        inspect.imagePosition = .imageOnly
-        inspect.setAccessibilityLabel("查看诊断")
-        return UI.row([icon, issue, UI.spacer(), inspect], spacing: 8)
+    private var wasRunning: Bool?
+    private lazy var devices = ActivityPanel("网关设备", symbol: Page.devices.icon, tint: Page.devices.accent, device: true) { [weak self] in self?.navigate(.devices) }
+    private lazy var connections = ActivityPanel("活跃连接", symbol: Page.connections.icon, tint: Page.connections.accent, device: false) { [weak self] in self?.navigate(.connections) }
+    private lazy var warning: Surface = {
+        let icon = IconTile("exclamationmark.triangle.fill", size: 26, tint: .systemOrange)
+        let inspect = ActionButton("查看诊断") { [weak self] in self?.navigate(.logs) }
+        issue.lineBreakMode = .byTruncatingTail
+        let card = UI.card([UI.row([icon, issue, UI.spacer(), inspect], spacing: 10)], padding: 12)
+        return card
     }()
 
     override func loadView() {
         super.loadView()
-        let labels: [String] = ["网口", "本机地址", "VM 网关", "主路由器"]
-        var fields: [NSView] = []
-        for (index, name) in labels.enumerated() {
-            let caption = UI.text(name, 12, .regular, .secondaryLabelColor)
-            addresses[index].setAccessibilityLabel(name)
-            fields.append(UI.column([caption, addresses[index]], spacing: 4))
-        }
-        let summary = UI.row(fields, spacing: 10)
-        summary.distribution = .fillEqually
-        let services = UI.column([dhcp, ipv6], spacing: 3).fixedWidth(114)
-        dhcp.alignment = .right
-        ipv6.alignment = .right
-        let readings = UI.row([download.row, upload.row, UI.spacer(), services], spacing: 24)
-        plot.fixedHeight(142)
+        let hero = UI.card([path], padding: 16)
+        let status = UI.row([dhcp, ipv6], spacing: 6)
+        let readings = UI.row([download.row, upload.row, UI.spacer(), status], spacing: 28)
+        readings.alignment = .top
+        plot.fixedHeight(140)
         plot.addSubview(waiting)
         waiting.translatesAutoresizingMaskIntoConstraints = false
         waiting.centerXAnchor.constraint(equalTo: plot.centerXAnchor).isActive = true
         waiting.centerYAnchor.constraint(equalTo: plot.centerYAnchor).isActive = true
-        let chart = UI.card([readings, plot], padding: 17)
-        let activity = UI.row([devices.card, connections.card], spacing: 14)
+        let chart = UI.card([readings, plot], padding: 18)
+        let activity = UI.row([devices.card, connections.card], spacing: 16)
         activity.distribution = .fillEqually
-        display([summary, warning, chart, activity])
+        display([warning, hero, chart, activity])
         loaded = true
         render(force: true)
     }
@@ -326,28 +444,32 @@ private enum RateScale {
         guard loaded else { return }
         let state = model.status
         let config = model.displayedSettings
+        let running = model.running && state.ready
         let port = state.ports.first { $0.name == config.port }
         let portName = port?.displayName ?? ""
-        addresses[0].stringValue = config.port.visible
-        if !portName.isEmpty && portName != config.port {
-            addresses[0].stringValue = "\(portName)  \(config.port)"
-        }
-        addresses[0].toolTip = addresses[0].stringValue
-        addresses[1].stringValue = config.host.visible
-        addresses[2].stringValue = config.vm.visible
-        addresses[3].stringValue = config.router.visible
-        let fault = model.connected ? state.fault : ""
-        issue.stringValue = fault
-        issue.toolTip = fault
-        warning.isHidden = fault.isEmpty
+        let deviceCount = model.devices.filter { (model.settings.devices[$0.mac] ?? Policy()).managed }.count
+        path.update([
+            .init(symbol: Page.devices.icon, title: "已接管设备", detail: running ? "\(deviceCount) 台" : "—", tint: Page.devices.accent, active: running),
+            .init(symbol: "cube.transparent", title: "VM 网关", detail: config.vm.visible, tint: Page.overview.accent, active: running),
+            .init(symbol: "wifi.router", title: "主路由器", detail: config.router.visible, tint: Page.gateway.accent, active: model.connected),
+            .init(symbol: "globe", title: "互联网", detail: portName.isEmpty ? config.port.visible : portName, tint: Page.rules.accent,
+                  active: running && state.traffic.running)
+        ], links: [running, running, running && state.traffic.running])
+        if let wasRunning, !wasRunning, running { path.beam() }
+        wasRunning = running
 
-        dhcp.stringValue = "DHCP  " + model.dhcpName
+        let fault = model.connected ? state.fault : ""
+        if issue.stringValue != fault { issue.stringValue = fault; issue.toolTip = fault }
+        if warning.isHidden != fault.isEmpty {
+            warning.isHidden = fault.isEmpty
+            if !fault.isEmpty { warning.revealContent(y: 8) }
+        }
+        dhcp.set("DHCP " + model.dhcpName, tint: running && state.dhcpReady ? .hpActive : .secondaryLabelColor)
         let ipv6Status = !config.ipv6 ? "已关闭" : (state.ipv6Ready && model.running ? "已就绪" : "未就绪")
-        ipv6.stringValue = "IPv6  " + ipv6Status
-        dhcp.textColor = model.running && state.dhcpReady ? .labelColor : .secondaryLabelColor
-        ipv6.textColor = model.running && state.ipv6Ready ? .labelColor : .secondaryLabelColor
+        ipv6.set("IPv6 " + ipv6Status, tint: model.running && state.ipv6Ready ? .hpActive : .secondaryLabelColor)
+
         let traffic = state.traffic
-        let live = model.running && state.ready && traffic.running
+        let live = running && traffic.running
         history.update(traffic, live: live, sampleTime: model.sampleTime)
         var samples = history.samples
         #if DEBUG
@@ -358,54 +480,9 @@ private enum RateScale {
         waiting.stringValue = live ? "等待采样" : "暂无流量"
         upload.display(samples.last?.upload)
         download.display(samples.last?.download)
-        showActivity(traffic, live: live)
-    }
-
-    private func showActivity(_ traffic: HP_Traffic, live: Bool) {
-        guard live else {
-            devices.update(total: nil, visible: 0, placeholder: "暂无接入设备")
-            connections.update(total: nil, visible: 0, placeholder: "暂无活跃连接")
-            return
-        }
-        var owners: [String: DeviceRecord] = [:]
-        for device in model.devices {
-            if !device.ipv4.isEmpty { owners[device.ipv4] = device }
-            for ip in device.ipv6 ?? [] { owners[ip] = device }
-        }
-        var active: [String: Int64] = [:]
-        var addresses: [String: String] = [:]
-        for item in traffic.devices {
-            let n = item.tcpConnections + item.udpConnections
-            guard n > 0 else { continue }
-            let key = owners[item.source]?.mac ?? item.source
-            active[key, default: 0] += n
-            if addresses[key] == nil || !item.source.contains(":") { addresses[key] = item.source }
-        }
-        let ordered: [String] = active.keys.sorted { a, b in
-            let left = active[a] ?? 0
-            let right = active[b] ?? 0
-            return left == right ? a < b : left > right
-        }
-        devices.update(total: Int64(ordered.count), visible: ordered.count, placeholder: "暂无接入设备")
-        for (i, key) in ordered.prefix(3).enumerated() {
-            let ip = addresses[key] ?? ""
-            let policy = model.settings.devices[key] ?? Policy()
-            let name = owners[ip]?.title(policy) ?? ip
-            let result = "\(active[key] ?? 0) 个连接"
-            devices.lines[i].show(name, detail: ip, result: result, symbol: policy.icon)
-        }
-        let recent: [HP_Flow] = traffic.connections.filter { $0.active }
-        let count = traffic.tcpConnections + traffic.udpConnections
-        connections.update(total: count, visible: recent.count, placeholder: "暂无活跃连接")
-        for (i, flow) in recent.prefix(3).enumerated() {
-            let name = flow.domain.isEmpty ? flow.destination : flow.domain
-            var source = flow.source
-            if let device = owners[flow.source] {
-                source = device.title(model.settings.devices[device.mac] ?? Policy())
-            }
-            let detail = source + "  " + flow.network.uppercased()
-            connections.lines[i].show(name, detail: detail, result: flow.outbound.visible)
-        }
+        let activity = OverviewViewModel.activity(devices: model.devices, policies: model.settings.devices, traffic: traffic, live: live)
+        devices.update(total: activity.deviceTotal, lines: activity.devices, placeholder: "暂无接入设备")
+        connections.update(total: activity.connectionTotal, lines: activity.connections, placeholder: "暂无活跃连接")
     }
 }
 

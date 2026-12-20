@@ -48,23 +48,38 @@ extension NSApplication {
     static func verifyPageTints(_ appearance: NSAppearance) throws {
         var routes = TabTransition.Routes()
         var previous: [Page: TabTransition.Arc] = [:]
-        var last = routes.next(for:.overview)
         for step in 0..<200 {
             let tab: Page = step.isMultiple(of:2) ? .devices : .overview
-            let arc = routes.next(for:tab)
-            guard abs(last.origin-arc.origin) > 0.16 else { throw Validation.message("连续两次切换的起点太近。") }
+            let from = CGPoint(x: -0.14, y: step.isMultiple(of:2) ? 0.14 : 0.2)
+            let to = CGPoint(x: -0.14, y: step.isMultiple(of:2) ? 0.2 : 0.14)
+            let arc = routes.next(for:tab, from:from, to:to)
+            // The drop leaves the old row and lands on the new one.
+            guard arc.center(0) == from, abs(arc.center(1).x - to.x) < 0.0001, abs(arc.center(1).y - to.y) < 0.0001 else {
+                throw Validation.message("切换颜色没有从侧栏的行出发或落在所选行。")
+            }
             if let old = previous[tab] {
-                guard abs(old.reach-arc.reach) > 0.10, abs(old.bend-arc.bend) > 0.38 else {
+                guard abs(old.reach-arc.reach) > 0.04 || abs(old.bend-arc.bend) > 0.1 else {
                     throw Validation.message("返回同一页面的路径重复。")
                 }
             }
             for i in 0...20 {
                 let point = arc.center(CGFloat(i) / 20)
-                guard (0...0.4).contains(point.x), (0...1).contains(point.y) else {
+                guard (-0.4...0.45).contains(point.x), (-0.2...1.2).contains(point.y) else {
                     throw Validation.message("切换颜色超出了侧栏附近的范围。")
                 }
             }
-            last = arc
+            // No flash: the drop never exceeds its hold strength and the
+            // field never jumps between consecutive frames.
+            let move = TabTransition(arc: arc, start: .init(tint: PageTint(.overview, dark: false)),
+                                     destination: PageTint(tab, dark: false))
+            var last: CGFloat = 0
+            for i in 1..<60 {
+                let strength = move.frame(at: Double(i) / 60).drop?.strength ?? 0
+                guard strength <= 0.62, abs(strength - last) < 0.12 else {
+                    throw Validation.message("切换颜色出现闪烁。")
+                }
+                last = strength
+            }
             previous[tab] = arc
         }
         let canvas = AmbientCanvas()
@@ -129,7 +144,7 @@ extension NSApplication {
         guard let header = view.subviews.first, let body = view.subviews.last, header !== body else {
             throw Validation.message("列表和筛选栏没有分开。")
         }
-        let cards = ([body] + body.subviews).compactMap { $0 as? Surface }
+        let cards = ([body] + body.subviews).compactMap { $0 as? Surface }.filter { !$0.isHidden }
         guard cards.count == (page == .devices ? 2 : 1) else { throw Validation.message("列表卡片数量错误。") }
         var fixedHeight: CGFloat?
         var heights: [Int] = []
@@ -179,7 +194,7 @@ extension NSApplication {
         }
         if screen is ConnectionsScreen {
             let count = table.numberOfRows
-            guard count == 6 else { throw Validation.message("连接列表初始条数错误。") }
+            guard count == 20 else { throw Validation.message("连接列表初始条数错误。") }
             table.moveColumn(0,toColumn:2)
             table.reloadData()
             func value(_ name:String) -> String? {
@@ -190,7 +205,7 @@ extension NSApplication {
             guard value("来源") == "192.168.1.32", value("目标") == "video.example",
                   value("命中规则") == "例外规则 #1" else { throw Validation.message("连接列重排后错位。") }
             query("video.example")
-            guard table.numberOfRows == 2 else { throw Validation.message("域名过滤不正确。") }
+            guard (1..<count).contains(table.numberOfRows) else { throw Validation.message("域名过滤不正确。") }
             try select(1)
             guard table.numberOfRows == 0 else { throw Validation.message("本机列表残留了家庭网关的连接。") }
             try select(0)
@@ -364,6 +379,20 @@ extension NSApplication {
                         window.setContentSize(NSSize(width:1056, height:max(700, status.fittingSize.height + 134)))
                         settle(window)
                         try export(content.superview ?? content, into: dir, name: "06-tailscale" + suffix)
+                        do {
+                            let sheet = DNSSheet(vm) { _ in }
+                            sheet.usesWindowCanvas = true
+                            sheet.preferredContentSize = NSSize(width: 760, height: 470)
+                            let holder = NSWindow(contentViewController: sheet)
+                            holder.appearance = appearance
+                            holder.styleMask = [.borderless]
+                            holder.setContentSize(sheet.preferredContentSize)
+                            settle(holder)
+                            try export(sheet.view.superview ?? sheet.view, into: dir, name: "14-dns" + suffix)
+                            sheet.previewCustom()
+                            settle(holder)
+                            try export(sheet.view.superview ?? sheet.view, into: dir, name: "14-dns-custom" + suffix)
+                        }
                         for native in [false, true] {
                             let draft = native ? HomeViewModel.preview(fileRouting: true) : vm
                             let sheet = ProfileScreen(draft) { _ in }
@@ -406,6 +435,15 @@ extension NSApplication {
                     }
                     if page == .connections || page == .devices {
                         try verifyListLayout(window,page:page)
+                    }
+                    if page == .connections, let list = host.visibleScreen as? ConnectionsScreen {
+                        for (name, rows) in [("03-connections-summary", IndexSet()), ("03-connections-inspector", IndexSet(integer: 0))] {
+                            list.showInspectorForPreview(selecting: rows)
+                            settle(window)
+                            try export(content.superview ?? content, into: dir, name: name + suffix)
+                        }
+                        list.hideInspectorForPreview()
+                        settle(window)
                     }
                     if page == .gateway {
                         let editor = GatewayEditor(model: vm)

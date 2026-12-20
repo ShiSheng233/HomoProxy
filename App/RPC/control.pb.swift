@@ -8,6 +8,11 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -30,30 +35,53 @@ nonisolated struct HP_Empty: Sendable {
   init() {}
 }
 
-nonisolated struct HP_Change: Sendable {
+nonisolated struct HP_Change: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  var revision: Int64 = 0
+  var revision: Int64 {
+    get {_storage._revision}
+    set {_uniqueStorage()._revision = newValue}
+  }
 
   var config: HP_Settings {
-    get {_config ?? HP_Settings()}
-    set {_config = newValue}
+    get {_storage._config ?? HP_Settings()}
+    set {_uniqueStorage()._config = newValue}
   }
   /// Returns true if `config` has been explicitly set.
-  var hasConfig: Bool {self._config != nil}
+  var hasConfig: Bool {_storage._config != nil}
   /// Clears the value of `config`. Subsequent reads from it will return its default value.
-  mutating func clearConfig() {self._config = nil}
+  mutating func clearConfig() {_uniqueStorage()._config = nil}
 
-  /// Original upstream profile, never logged.
-  var singBox: String = String()
+  /// Effective profile, never logged. The editor owns the original.
+  var singBox: String {
+    get {_storage._singBox}
+    set {_uniqueStorage()._singBox = newValue}
+  }
+
+  var allowEndpointAccess: Bool {
+    get {_storage._allowEndpointAccess}
+    set {_uniqueStorage()._allowEndpointAccess = newValue}
+  }
+
+  var fileRouting: Bool {
+    get {_storage._fileRouting}
+    set {_uniqueStorage()._fileRouting = newValue}
+  }
+
+  /// No VM settings yet. Resolve the active physical service in the
+  /// daemon without saving its addresses or enabling gateway startup.
+  var localOnly: Bool {
+    get {_storage._localOnly}
+    set {_uniqueStorage()._localOnly = newValue}
+  }
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
 
-  fileprivate var _config: HP_Settings? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 nonisolated struct HP_Action: Sendable {
@@ -124,28 +152,20 @@ nonisolated struct HP_LocalSettings: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// Address layout only. Never a proxy profile.
   var config: String = String()
 
   var lan: String = String()
 
   var revision: Int64 = 0
 
-  var book: HP_RouteBook {
-    get {_book ?? HP_RouteBook()}
-    set {_book = newValue}
-  }
-  /// Returns true if `book` has been explicitly set.
-  var hasBook: Bool {self._book != nil}
-  /// Clears the value of `book`. Subsequent reads from it will return its default value.
-  mutating func clearBook() {self._book = nil}
-
   var lanIpv6: [String] = []
+
+  var ticket: Data = Data()
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
-
-  fileprivate var _book: HP_RouteBook? = nil
 }
 
 nonisolated struct HP_Settings: Sendable {
@@ -328,6 +348,25 @@ nonisolated struct HP_Status: @unchecked Sendable {
     set {_uniqueStorage()._desiredRunning = newValue}
   }
 
+  var localTraffic: HP_Traffic {
+    get {_storage._localTraffic ?? HP_Traffic()}
+    set {_uniqueStorage()._localTraffic = newValue}
+  }
+  /// Returns true if `localTraffic` has been explicitly set.
+  var hasLocalTraffic: Bool {_storage._localTraffic != nil}
+  /// Clears the value of `localTraffic`. Subsequent reads from it will return its default value.
+  mutating func clearLocalTraffic() {_uniqueStorage()._localTraffic = nil}
+
+  var localAttached: Bool {
+    get {_storage._localAttached}
+    set {_uniqueStorage()._localAttached = newValue}
+  }
+
+  var fileRouting: Bool {
+    get {_storage._fileRouting}
+    set {_uniqueStorage()._fileRouting = newValue}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -428,43 +467,104 @@ nonisolated extension HP_Empty: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension HP_Change: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Change"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}config\0\u{3}sing_box\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}config\0\u{3}sing_box\0\u{3}allow_endpoint_access\0\u{3}file_routing\0\u{3}local_only\0")
+
+  fileprivate class _StorageClass {
+    var _revision: Int64 = 0
+    var _config: HP_Settings? = nil
+    var _singBox: String = String()
+    var _allowEndpointAccess: Bool = false
+    var _fileRouting: Bool = false
+    var _localOnly: Bool = false
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _revision = source._revision
+      _config = source._config
+      _singBox = source._singBox
+      _allowEndpointAccess = source._allowEndpointAccess
+      _fileRouting = source._fileRouting
+      _localOnly = source._localOnly
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularInt64Field(value: &self.revision) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._config) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.singBox) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularInt64Field(value: &_storage._revision) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._config) }()
+        case 3: try { try decoder.decodeSingularStringField(value: &_storage._singBox) }()
+        case 4: try { try decoder.decodeSingularBoolField(value: &_storage._allowEndpointAccess) }()
+        case 5: try { try decoder.decodeSingularBoolField(value: &_storage._fileRouting) }()
+        case 6: try { try decoder.decodeSingularBoolField(value: &_storage._localOnly) }()
+        default: break
+        }
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.revision != 0 {
-      try visitor.visitSingularInt64Field(value: self.revision, fieldNumber: 1)
-    }
-    try { if let v = self._config {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    if !self.singBox.isEmpty {
-      try visitor.visitSingularStringField(value: self.singBox, fieldNumber: 3)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._revision != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._revision, fieldNumber: 1)
+      }
+      try { if let v = _storage._config {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
+      if !_storage._singBox.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._singBox, fieldNumber: 3)
+      }
+      if _storage._allowEndpointAccess != false {
+        try visitor.visitSingularBoolField(value: _storage._allowEndpointAccess, fieldNumber: 4)
+      }
+      if _storage._fileRouting != false {
+        try visitor.visitSingularBoolField(value: _storage._fileRouting, fieldNumber: 5)
+      }
+      if _storage._localOnly != false {
+        try visitor.visitSingularBoolField(value: _storage._localOnly, fieldNumber: 6)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: HP_Change, rhs: HP_Change) -> Bool {
-    if lhs.revision != rhs.revision {return false}
-    if lhs._config != rhs._config {return false}
-    if lhs.singBox != rhs.singBox {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._revision != rhs_storage._revision {return false}
+        if _storage._config != rhs_storage._config {return false}
+        if _storage._singBox != rhs_storage._singBox {return false}
+        if _storage._allowEndpointAccess != rhs_storage._allowEndpointAccess {return false}
+        if _storage._fileRouting != rhs_storage._fileRouting {return false}
+        if _storage._localOnly != rhs_storage._localOnly {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -516,7 +616,7 @@ nonisolated extension HP_Action.Operation: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".LocalSettings"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}config\0\u{1}lan\0\u{1}revision\0\u{1}book\0\u{3}lan_ipv6\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}config\0\u{1}lan\0\u{1}revision\0\u{4}\u{2}lan_ipv6\0\u{1}ticket\0\u{c}\u{4}\u{1}")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -527,18 +627,14 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 1: try { try decoder.decodeSingularStringField(value: &self.config) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.lan) }()
       case 3: try { try decoder.decodeSingularInt64Field(value: &self.revision) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._book) }()
       case 5: try { try decoder.decodeRepeatedStringField(value: &self.lanIpv6) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.ticket) }()
       default: break
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.config.isEmpty {
       try visitor.visitSingularStringField(value: self.config, fieldNumber: 1)
     }
@@ -548,11 +644,11 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
     if self.revision != 0 {
       try visitor.visitSingularInt64Field(value: self.revision, fieldNumber: 3)
     }
-    try { if let v = self._book {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
     if !self.lanIpv6.isEmpty {
       try visitor.visitRepeatedStringField(value: self.lanIpv6, fieldNumber: 5)
+    }
+    if !self.ticket.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ticket, fieldNumber: 6)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -561,8 +657,8 @@ nonisolated extension HP_LocalSettings: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.config != rhs.config {return false}
     if lhs.lan != rhs.lan {return false}
     if lhs.revision != rhs.revision {return false}
-    if lhs._book != rhs._book {return false}
     if lhs.lanIpv6 != rhs.lanIpv6 {return false}
+    if lhs.ticket != rhs.ticket {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -760,7 +856,7 @@ nonisolated extension HP_Rule: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Status"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}router_seen\0\u{3}dropped_packets\0\u{3}link_epoch\0\u{3}desired_running\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}revision\0\u{1}running\0\u{1}ready\0\u{3}dhcp_enabled\0\u{3}dhcp_ready\0\u{3}ipv6_ready\0\u{3}vm_mac\0\u{1}fault\0\u{1}devices\0\u{1}events\0\u{1}ports\0\u{1}traffic\0\u{1}config\0\u{1}dns6\0\u{3}router_seen\0\u{3}dropped_packets\0\u{3}link_epoch\0\u{3}desired_running\0\u{3}local_traffic\0\u{3}local_attached\0\u{3}file_routing\0")
 
   fileprivate class _StorageClass {
     var _revision: Int64 = 0
@@ -781,6 +877,9 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     var _droppedPackets: Int64 = 0
     var _linkEpoch: String = String()
     var _desiredRunning: Bool = false
+    var _localTraffic: HP_Traffic? = nil
+    var _localAttached: Bool = false
+    var _fileRouting: Bool = false
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -809,6 +908,9 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       _droppedPackets = source._droppedPackets
       _linkEpoch = source._linkEpoch
       _desiredRunning = source._desiredRunning
+      _localTraffic = source._localTraffic
+      _localAttached = source._localAttached
+      _fileRouting = source._fileRouting
     }
   }
 
@@ -845,6 +947,9 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         case 16: try { try decoder.decodeSingularInt64Field(value: &_storage._droppedPackets) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._linkEpoch) }()
         case 18: try { try decoder.decodeSingularBoolField(value: &_storage._desiredRunning) }()
+        case 19: try { try decoder.decodeSingularMessageField(value: &_storage._localTraffic) }()
+        case 20: try { try decoder.decodeSingularBoolField(value: &_storage._localAttached) }()
+        case 21: try { try decoder.decodeSingularBoolField(value: &_storage._fileRouting) }()
         default: break
         }
       }
@@ -911,6 +1016,15 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       if _storage._desiredRunning != false {
         try visitor.visitSingularBoolField(value: _storage._desiredRunning, fieldNumber: 18)
       }
+      try { if let v = _storage._localTraffic {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+      } }()
+      if _storage._localAttached != false {
+        try visitor.visitSingularBoolField(value: _storage._localAttached, fieldNumber: 20)
+      }
+      if _storage._fileRouting != false {
+        try visitor.visitSingularBoolField(value: _storage._fileRouting, fieldNumber: 21)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -938,6 +1052,9 @@ nonisolated extension HP_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         if _storage._droppedPackets != rhs_storage._droppedPackets {return false}
         if _storage._linkEpoch != rhs_storage._linkEpoch {return false}
         if _storage._desiredRunning != rhs_storage._desiredRunning {return false}
+        if _storage._localTraffic != rhs_storage._localTraffic {return false}
+        if _storage._localAttached != rhs_storage._localAttached {return false}
+        if _storage._fileRouting != rhs_storage._fileRouting {return false}
         return true
       }
       if !storagesAreEqual {return false}

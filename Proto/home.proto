@@ -17,6 +17,52 @@ message Traffic {
   // Aggregate events over the last 60 seconds. Never carry raw log text.
   int64 dns_failures = 11;
   int64 proxy_failures = 12;
+  // Ephemeral and only returned to the authenticated manager, never logged.
+  string tailscale_login_url = 13;
+  repeated TailscaleNetwork tailscale = 14;
+}
+message TailscaleNetwork {
+  string tag = 1;
+  string state = 2;
+  string network = 3;
+  string hostname = 4;
+  repeated string addresses = 5;
+  string home_derp = 6; // Preferred local relay, not a peer's path.
+  repeated TailscalePeer peers = 7;
+  string exit_node = 8;
+  repeated string advertised_routes = 9;
+  int32 total_peers = 10;
+  bool advertise_exit_node = 11;
+  TailscaleReport report = 12;
+}
+// A read-only projection of Tailscale's last network check. Public
+// addresses, NAT ports and control-plane URLs never enter this message.
+message TailscaleReport {
+  int64 checked_at = 1;
+  bool udp = 2;
+  bool ipv4 = 3;
+  bool ipv6 = 4;
+  optional bool mapping_varies = 5;
+  repeated DerpRegion regions = 6;
+}
+message DerpRegion {
+  uint32 id = 1;
+  string code = 2;
+  string name = 3;
+  int64 latency_us = 4;
+  int64 v4_us = 5;
+  int64 v6_us = 6;
+}
+message TailscalePeer {
+  string name = 1;
+  repeated string addresses = 2;
+  string os = 3;
+  bool online = 4;
+  bool active = 5;
+  string path = 6; // direct, peer-relay, derp or empty (unknown)
+  string derp = 7; // Only populated on an active DERP path.
+  bool exit_node = 8;
+  int64 last_seen = 9;
 }
 message Source {
   string source = 1;
@@ -47,8 +93,19 @@ message Group {
 }
 
 // Apple provider messages are local OS messages, not HTTP connections.
-message TunnelCommand { string action = 1; string config = 2; string lan = 3; RouteBook book = 4; repeated string lan_ipv6 = 5; }
-message TunnelReply { bool ok = 1; string error = 2; Traffic traffic = 3; }
+message TunnelCommand {
+  string action = 1;
+  string config = 2; // Address layout only. Never a proxy profile.
+  string lan = 3;
+  reserved 4; // Legacy RouteBook
+  repeated string lan_ipv6 = 5;
+  bytes ticket = 6; // Single-use, only for start.
+}
+message TunnelReply {
+  bool ok = 1;
+  string error = 2;
+  reserved 3; // Traffic now comes directly from the shared worker.
+}
 
 // One entry per compiled rule. The source number follows the user's original
 // list (one-based) even when device-specific rules are inserted or omitted.
@@ -63,6 +120,9 @@ message RouteBook {
   repeated RuleSource rules = 1;
   map<string, string> manual = 2;
   map<string, string> neighbors = 3; // IPv4 or IPv6 string -> canonical MAC
+  repeated string local_sources = 4; // Reserved source IPs of the one Mac tunnel.
+  bool allow_endpoint_access = 5;
+  repeated string endpoint_protected = 6; // Local prefixes and addresses excluded from implicit transit.
 }
 message TracedConfig {
   string config = 1;

@@ -36,8 +36,11 @@ type Traffic struct {
 	// Aggregate events over the last 60 seconds. Never carry raw log text.
 	DnsFailures   int64 `protobuf:"varint,11,opt,name=dns_failures,json=dnsFailures,proto3" json:"dns_failures,omitempty"`
 	ProxyFailures int64 `protobuf:"varint,12,opt,name=proxy_failures,json=proxyFailures,proto3" json:"proxy_failures,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Ephemeral and only returned to the authenticated manager, never logged.
+	TailscaleLoginUrl string              `protobuf:"bytes,13,opt,name=tailscale_login_url,json=tailscaleLoginUrl,proto3" json:"tailscale_login_url,omitempty"`
+	Tailscale         []*TailscaleNetwork `protobuf:"bytes,14,rep,name=tailscale,proto3" json:"tailscale,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Traffic) Reset() {
@@ -154,6 +157,430 @@ func (x *Traffic) GetProxyFailures() int64 {
 	return 0
 }
 
+func (x *Traffic) GetTailscaleLoginUrl() string {
+	if x != nil {
+		return x.TailscaleLoginUrl
+	}
+	return ""
+}
+
+func (x *Traffic) GetTailscale() []*TailscaleNetwork {
+	if x != nil {
+		return x.Tailscale
+	}
+	return nil
+}
+
+type TailscaleNetwork struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Tag               string                 `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
+	State             string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Network           string                 `protobuf:"bytes,3,opt,name=network,proto3" json:"network,omitempty"`
+	Hostname          string                 `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Addresses         []string               `protobuf:"bytes,5,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	HomeDerp          string                 `protobuf:"bytes,6,opt,name=home_derp,json=homeDerp,proto3" json:"home_derp,omitempty"` // Preferred local relay, not a peer's path.
+	Peers             []*TailscalePeer       `protobuf:"bytes,7,rep,name=peers,proto3" json:"peers,omitempty"`
+	ExitNode          string                 `protobuf:"bytes,8,opt,name=exit_node,json=exitNode,proto3" json:"exit_node,omitempty"`
+	AdvertisedRoutes  []string               `protobuf:"bytes,9,rep,name=advertised_routes,json=advertisedRoutes,proto3" json:"advertised_routes,omitempty"`
+	TotalPeers        int32                  `protobuf:"varint,10,opt,name=total_peers,json=totalPeers,proto3" json:"total_peers,omitempty"`
+	AdvertiseExitNode bool                   `protobuf:"varint,11,opt,name=advertise_exit_node,json=advertiseExitNode,proto3" json:"advertise_exit_node,omitempty"`
+	Report            *TailscaleReport       `protobuf:"bytes,12,opt,name=report,proto3" json:"report,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *TailscaleNetwork) Reset() {
+	*x = TailscaleNetwork{}
+	mi := &file_home_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TailscaleNetwork) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TailscaleNetwork) ProtoMessage() {}
+
+func (x *TailscaleNetwork) ProtoReflect() protoreflect.Message {
+	mi := &file_home_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TailscaleNetwork.ProtoReflect.Descriptor instead.
+func (*TailscaleNetwork) Descriptor() ([]byte, []int) {
+	return file_home_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TailscaleNetwork) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetHostname() string {
+	if x != nil {
+		return x.Hostname
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *TailscaleNetwork) GetHomeDerp() string {
+	if x != nil {
+		return x.HomeDerp
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetPeers() []*TailscalePeer {
+	if x != nil {
+		return x.Peers
+	}
+	return nil
+}
+
+func (x *TailscaleNetwork) GetExitNode() string {
+	if x != nil {
+		return x.ExitNode
+	}
+	return ""
+}
+
+func (x *TailscaleNetwork) GetAdvertisedRoutes() []string {
+	if x != nil {
+		return x.AdvertisedRoutes
+	}
+	return nil
+}
+
+func (x *TailscaleNetwork) GetTotalPeers() int32 {
+	if x != nil {
+		return x.TotalPeers
+	}
+	return 0
+}
+
+func (x *TailscaleNetwork) GetAdvertiseExitNode() bool {
+	if x != nil {
+		return x.AdvertiseExitNode
+	}
+	return false
+}
+
+func (x *TailscaleNetwork) GetReport() *TailscaleReport {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+// A read-only projection of Tailscale's last network check. Public
+// addresses, NAT ports and control-plane URLs never enter this message.
+type TailscaleReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CheckedAt     int64                  `protobuf:"varint,1,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"`
+	Udp           bool                   `protobuf:"varint,2,opt,name=udp,proto3" json:"udp,omitempty"`
+	Ipv4          bool                   `protobuf:"varint,3,opt,name=ipv4,proto3" json:"ipv4,omitempty"`
+	Ipv6          bool                   `protobuf:"varint,4,opt,name=ipv6,proto3" json:"ipv6,omitempty"`
+	MappingVaries *bool                  `protobuf:"varint,5,opt,name=mapping_varies,json=mappingVaries,proto3,oneof" json:"mapping_varies,omitempty"`
+	Regions       []*DerpRegion          `protobuf:"bytes,6,rep,name=regions,proto3" json:"regions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TailscaleReport) Reset() {
+	*x = TailscaleReport{}
+	mi := &file_home_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TailscaleReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TailscaleReport) ProtoMessage() {}
+
+func (x *TailscaleReport) ProtoReflect() protoreflect.Message {
+	mi := &file_home_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TailscaleReport.ProtoReflect.Descriptor instead.
+func (*TailscaleReport) Descriptor() ([]byte, []int) {
+	return file_home_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TailscaleReport) GetCheckedAt() int64 {
+	if x != nil {
+		return x.CheckedAt
+	}
+	return 0
+}
+
+func (x *TailscaleReport) GetUdp() bool {
+	if x != nil {
+		return x.Udp
+	}
+	return false
+}
+
+func (x *TailscaleReport) GetIpv4() bool {
+	if x != nil {
+		return x.Ipv4
+	}
+	return false
+}
+
+func (x *TailscaleReport) GetIpv6() bool {
+	if x != nil {
+		return x.Ipv6
+	}
+	return false
+}
+
+func (x *TailscaleReport) GetMappingVaries() bool {
+	if x != nil && x.MappingVaries != nil {
+		return *x.MappingVaries
+	}
+	return false
+}
+
+func (x *TailscaleReport) GetRegions() []*DerpRegion {
+	if x != nil {
+		return x.Regions
+	}
+	return nil
+}
+
+type DerpRegion struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	LatencyUs     int64                  `protobuf:"varint,4,opt,name=latency_us,json=latencyUs,proto3" json:"latency_us,omitempty"`
+	V4Us          int64                  `protobuf:"varint,5,opt,name=v4_us,json=v4Us,proto3" json:"v4_us,omitempty"`
+	V6Us          int64                  `protobuf:"varint,6,opt,name=v6_us,json=v6Us,proto3" json:"v6_us,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DerpRegion) Reset() {
+	*x = DerpRegion{}
+	mi := &file_home_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DerpRegion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DerpRegion) ProtoMessage() {}
+
+func (x *DerpRegion) ProtoReflect() protoreflect.Message {
+	mi := &file_home_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DerpRegion.ProtoReflect.Descriptor instead.
+func (*DerpRegion) Descriptor() ([]byte, []int) {
+	return file_home_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *DerpRegion) GetId() uint32 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *DerpRegion) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *DerpRegion) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DerpRegion) GetLatencyUs() int64 {
+	if x != nil {
+		return x.LatencyUs
+	}
+	return 0
+}
+
+func (x *DerpRegion) GetV4Us() int64 {
+	if x != nil {
+		return x.V4Us
+	}
+	return 0
+}
+
+func (x *DerpRegion) GetV6Us() int64 {
+	if x != nil {
+		return x.V6Us
+	}
+	return 0
+}
+
+type TailscalePeer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Addresses     []string               `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	Os            string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`
+	Online        bool                   `protobuf:"varint,4,opt,name=online,proto3" json:"online,omitempty"`
+	Active        bool                   `protobuf:"varint,5,opt,name=active,proto3" json:"active,omitempty"`
+	Path          string                 `protobuf:"bytes,6,opt,name=path,proto3" json:"path,omitempty"` // direct, peer-relay, derp or empty (unknown)
+	Derp          string                 `protobuf:"bytes,7,opt,name=derp,proto3" json:"derp,omitempty"` // Only populated on an active DERP path.
+	ExitNode      bool                   `protobuf:"varint,8,opt,name=exit_node,json=exitNode,proto3" json:"exit_node,omitempty"`
+	LastSeen      int64                  `protobuf:"varint,9,opt,name=last_seen,json=lastSeen,proto3" json:"last_seen,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TailscalePeer) Reset() {
+	*x = TailscalePeer{}
+	mi := &file_home_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TailscalePeer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TailscalePeer) ProtoMessage() {}
+
+func (x *TailscalePeer) ProtoReflect() protoreflect.Message {
+	mi := &file_home_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TailscalePeer.ProtoReflect.Descriptor instead.
+func (*TailscalePeer) Descriptor() ([]byte, []int) {
+	return file_home_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *TailscalePeer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TailscalePeer) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *TailscalePeer) GetOs() string {
+	if x != nil {
+		return x.Os
+	}
+	return ""
+}
+
+func (x *TailscalePeer) GetOnline() bool {
+	if x != nil {
+		return x.Online
+	}
+	return false
+}
+
+func (x *TailscalePeer) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *TailscalePeer) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *TailscalePeer) GetDerp() string {
+	if x != nil {
+		return x.Derp
+	}
+	return ""
+}
+
+func (x *TailscalePeer) GetExitNode() bool {
+	if x != nil {
+		return x.ExitNode
+	}
+	return false
+}
+
+func (x *TailscalePeer) GetLastSeen() int64 {
+	if x != nil {
+		return x.LastSeen
+	}
+	return 0
+}
+
 type Source struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Source         string                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
@@ -167,7 +594,7 @@ type Source struct {
 
 func (x *Source) Reset() {
 	*x = Source{}
-	mi := &file_home_proto_msgTypes[1]
+	mi := &file_home_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -179,7 +606,7 @@ func (x *Source) String() string {
 func (*Source) ProtoMessage() {}
 
 func (x *Source) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[1]
+	mi := &file_home_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -192,7 +619,7 @@ func (x *Source) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Source.ProtoReflect.Descriptor instead.
 func (*Source) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{1}
+	return file_home_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Source) GetSource() string {
@@ -249,7 +676,7 @@ type Flow struct {
 
 func (x *Flow) Reset() {
 	*x = Flow{}
-	mi := &file_home_proto_msgTypes[2]
+	mi := &file_home_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -261,7 +688,7 @@ func (x *Flow) String() string {
 func (*Flow) ProtoMessage() {}
 
 func (x *Flow) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[2]
+	mi := &file_home_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -274,7 +701,7 @@ func (x *Flow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Flow.ProtoReflect.Descriptor instead.
 func (*Flow) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{2}
+	return file_home_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Flow) GetId() int64 {
@@ -367,7 +794,7 @@ type Group struct {
 
 func (x *Group) Reset() {
 	*x = Group{}
-	mi := &file_home_proto_msgTypes[3]
+	mi := &file_home_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -379,7 +806,7 @@ func (x *Group) String() string {
 func (*Group) ProtoMessage() {}
 
 func (x *Group) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[3]
+	mi := &file_home_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -392,7 +819,7 @@ func (x *Group) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Group.ProtoReflect.Descriptor instead.
 func (*Group) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{3}
+	return file_home_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Group) GetTag() string {
@@ -434,17 +861,17 @@ func (x *Group) GetSelectedUdp() string {
 type TunnelCommand struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Action        string                 `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
-	Config        string                 `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	Config        string                 `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"` // Address layout only. Never a proxy profile.
 	Lan           string                 `protobuf:"bytes,3,opt,name=lan,proto3" json:"lan,omitempty"`
-	Book          *RouteBook             `protobuf:"bytes,4,opt,name=book,proto3" json:"book,omitempty"`
 	LanIpv6       []string               `protobuf:"bytes,5,rep,name=lan_ipv6,json=lanIpv6,proto3" json:"lan_ipv6,omitempty"`
+	Ticket        []byte                 `protobuf:"bytes,6,opt,name=ticket,proto3" json:"ticket,omitempty"` // Single-use, only for start.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TunnelCommand) Reset() {
 	*x = TunnelCommand{}
-	mi := &file_home_proto_msgTypes[4]
+	mi := &file_home_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -456,7 +883,7 @@ func (x *TunnelCommand) String() string {
 func (*TunnelCommand) ProtoMessage() {}
 
 func (x *TunnelCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[4]
+	mi := &file_home_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -469,7 +896,7 @@ func (x *TunnelCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelCommand.ProtoReflect.Descriptor instead.
 func (*TunnelCommand) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{4}
+	return file_home_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TunnelCommand) GetAction() string {
@@ -493,16 +920,16 @@ func (x *TunnelCommand) GetLan() string {
 	return ""
 }
 
-func (x *TunnelCommand) GetBook() *RouteBook {
+func (x *TunnelCommand) GetLanIpv6() []string {
 	if x != nil {
-		return x.Book
+		return x.LanIpv6
 	}
 	return nil
 }
 
-func (x *TunnelCommand) GetLanIpv6() []string {
+func (x *TunnelCommand) GetTicket() []byte {
 	if x != nil {
-		return x.LanIpv6
+		return x.Ticket
 	}
 	return nil
 }
@@ -511,14 +938,13 @@ type TunnelReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
 	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
-	Traffic       *Traffic               `protobuf:"bytes,3,opt,name=traffic,proto3" json:"traffic,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TunnelReply) Reset() {
 	*x = TunnelReply{}
-	mi := &file_home_proto_msgTypes[5]
+	mi := &file_home_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +956,7 @@ func (x *TunnelReply) String() string {
 func (*TunnelReply) ProtoMessage() {}
 
 func (x *TunnelReply) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[5]
+	mi := &file_home_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +969,7 @@ func (x *TunnelReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelReply.ProtoReflect.Descriptor instead.
 func (*TunnelReply) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{5}
+	return file_home_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TunnelReply) GetOk() bool {
@@ -558,13 +984,6 @@ func (x *TunnelReply) GetError() string {
 		return x.Error
 	}
 	return ""
-}
-
-func (x *TunnelReply) GetTraffic() *Traffic {
-	if x != nil {
-		return x.Traffic
-	}
-	return nil
 }
 
 // One entry per compiled rule. The source number follows the user's original
@@ -582,7 +1001,7 @@ type RuleSource struct {
 
 func (x *RuleSource) Reset() {
 	*x = RuleSource{}
-	mi := &file_home_proto_msgTypes[6]
+	mi := &file_home_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -594,7 +1013,7 @@ func (x *RuleSource) String() string {
 func (*RuleSource) ProtoMessage() {}
 
 func (x *RuleSource) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[6]
+	mi := &file_home_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -607,7 +1026,7 @@ func (x *RuleSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuleSource.ProtoReflect.Descriptor instead.
 func (*RuleSource) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{6}
+	return file_home_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RuleSource) GetKind() string {
@@ -646,17 +1065,20 @@ func (x *RuleSource) GetValue() string {
 }
 
 type RouteBook struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Rules         []*RuleSource          `protobuf:"bytes,1,rep,name=rules,proto3" json:"rules,omitempty"`
-	Manual        map[string]string      `protobuf:"bytes,2,rep,name=manual,proto3" json:"manual,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Neighbors     map[string]string      `protobuf:"bytes,3,rep,name=neighbors,proto3" json:"neighbors,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // IPv4 or IPv6 string -> canonical MAC
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Rules               []*RuleSource          `protobuf:"bytes,1,rep,name=rules,proto3" json:"rules,omitempty"`
+	Manual              map[string]string      `protobuf:"bytes,2,rep,name=manual,proto3" json:"manual,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Neighbors           map[string]string      `protobuf:"bytes,3,rep,name=neighbors,proto3" json:"neighbors,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // IPv4 or IPv6 string -> canonical MAC
+	LocalSources        []string               `protobuf:"bytes,4,rep,name=local_sources,json=localSources,proto3" json:"local_sources,omitempty"`                                                 // Reserved source IPs of the one Mac tunnel.
+	AllowEndpointAccess bool                   `protobuf:"varint,5,opt,name=allow_endpoint_access,json=allowEndpointAccess,proto3" json:"allow_endpoint_access,omitempty"`
+	EndpointProtected   []string               `protobuf:"bytes,6,rep,name=endpoint_protected,json=endpointProtected,proto3" json:"endpoint_protected,omitempty"` // Local prefixes and addresses excluded from implicit transit.
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RouteBook) Reset() {
 	*x = RouteBook{}
-	mi := &file_home_proto_msgTypes[7]
+	mi := &file_home_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -668,7 +1090,7 @@ func (x *RouteBook) String() string {
 func (*RouteBook) ProtoMessage() {}
 
 func (x *RouteBook) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[7]
+	mi := &file_home_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -681,7 +1103,7 @@ func (x *RouteBook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteBook.ProtoReflect.Descriptor instead.
 func (*RouteBook) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{7}
+	return file_home_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RouteBook) GetRules() []*RuleSource {
@@ -705,6 +1127,27 @@ func (x *RouteBook) GetNeighbors() map[string]string {
 	return nil
 }
 
+func (x *RouteBook) GetLocalSources() []string {
+	if x != nil {
+		return x.LocalSources
+	}
+	return nil
+}
+
+func (x *RouteBook) GetAllowEndpointAccess() bool {
+	if x != nil {
+		return x.AllowEndpointAccess
+	}
+	return false
+}
+
+func (x *RouteBook) GetEndpointProtected() []string {
+	if x != nil {
+		return x.EndpointProtected
+	}
+	return nil
+}
+
 type TracedConfig struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Config        string                 `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
@@ -715,7 +1158,7 @@ type TracedConfig struct {
 
 func (x *TracedConfig) Reset() {
 	*x = TracedConfig{}
-	mi := &file_home_proto_msgTypes[8]
+	mi := &file_home_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -727,7 +1170,7 @@ func (x *TracedConfig) String() string {
 func (*TracedConfig) ProtoMessage() {}
 
 func (x *TracedConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[8]
+	mi := &file_home_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +1183,7 @@ func (x *TracedConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TracedConfig.ProtoReflect.Descriptor instead.
 func (*TracedConfig) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{8}
+	return file_home_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TracedConfig) GetConfig() string {
@@ -769,7 +1212,7 @@ type RouteHop struct {
 
 func (x *RouteHop) Reset() {
 	*x = RouteHop{}
-	mi := &file_home_proto_msgTypes[9]
+	mi := &file_home_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -781,7 +1224,7 @@ func (x *RouteHop) String() string {
 func (*RouteHop) ProtoMessage() {}
 
 func (x *RouteHop) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[9]
+	mi := &file_home_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -794,7 +1237,7 @@ func (x *RouteHop) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteHop.ProtoReflect.Descriptor instead.
 func (*RouteHop) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{9}
+	return file_home_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RouteHop) GetTag() string {
@@ -837,7 +1280,7 @@ type RouteTrace struct {
 
 func (x *RouteTrace) Reset() {
 	*x = RouteTrace{}
-	mi := &file_home_proto_msgTypes[10]
+	mi := &file_home_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -849,7 +1292,7 @@ func (x *RouteTrace) String() string {
 func (*RouteTrace) ProtoMessage() {}
 
 func (x *RouteTrace) ProtoReflect() protoreflect.Message {
-	mi := &file_home_proto_msgTypes[10]
+	mi := &file_home_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -862,7 +1305,7 @@ func (x *RouteTrace) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteTrace.ProtoReflect.Descriptor instead.
 func (*RouteTrace) Descriptor() ([]byte, []int) {
-	return file_home_proto_rawDescGZIP(), []int{10}
+	return file_home_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RouteTrace) GetRule() *RuleSource {
@@ -898,7 +1341,7 @@ var File_home_proto protoreflect.FileDescriptor
 const file_home_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"home.proto\x12\ahome.v1\"\xcf\x03\n" +
+	"home.proto\x12\ahome.v1\"\xb8\x04\n" +
 	"\aTraffic\x12\x18\n" +
 	"\arunning\x18\x01 \x01(\bR\arunning\x12!\n" +
 	"\fupload_bytes\x18\x02 \x01(\x03R\vuploadBytes\x12%\n" +
@@ -913,7 +1356,52 @@ const file_home_proto_rawDesc = "" +
 	"last_error\x18\n" +
 	" \x01(\tR\tlastError\x12!\n" +
 	"\fdns_failures\x18\v \x01(\x03R\vdnsFailures\x12%\n" +
-	"\x0eproxy_failures\x18\f \x01(\x03R\rproxyFailures\"\xbc\x01\n" +
+	"\x0eproxy_failures\x18\f \x01(\x03R\rproxyFailures\x12.\n" +
+	"\x13tailscale_login_url\x18\r \x01(\tR\x11tailscaleLoginUrl\x127\n" +
+	"\ttailscale\x18\x0e \x03(\v2\x19.home.v1.TailscaleNetworkR\ttailscale\"\xa6\x03\n" +
+	"\x10TailscaleNetwork\x12\x10\n" +
+	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
+	"\anetwork\x18\x03 \x01(\tR\anetwork\x12\x1a\n" +
+	"\bhostname\x18\x04 \x01(\tR\bhostname\x12\x1c\n" +
+	"\taddresses\x18\x05 \x03(\tR\taddresses\x12\x1b\n" +
+	"\thome_derp\x18\x06 \x01(\tR\bhomeDerp\x12,\n" +
+	"\x05peers\x18\a \x03(\v2\x16.home.v1.TailscalePeerR\x05peers\x12\x1b\n" +
+	"\texit_node\x18\b \x01(\tR\bexitNode\x12+\n" +
+	"\x11advertised_routes\x18\t \x03(\tR\x10advertisedRoutes\x12\x1f\n" +
+	"\vtotal_peers\x18\n" +
+	" \x01(\x05R\n" +
+	"totalPeers\x12.\n" +
+	"\x13advertise_exit_node\x18\v \x01(\bR\x11advertiseExitNode\x120\n" +
+	"\x06report\x18\f \x01(\v2\x18.home.v1.TailscaleReportR\x06report\"\xd8\x01\n" +
+	"\x0fTailscaleReport\x12\x1d\n" +
+	"\n" +
+	"checked_at\x18\x01 \x01(\x03R\tcheckedAt\x12\x10\n" +
+	"\x03udp\x18\x02 \x01(\bR\x03udp\x12\x12\n" +
+	"\x04ipv4\x18\x03 \x01(\bR\x04ipv4\x12\x12\n" +
+	"\x04ipv6\x18\x04 \x01(\bR\x04ipv6\x12*\n" +
+	"\x0emapping_varies\x18\x05 \x01(\bH\x00R\rmappingVaries\x88\x01\x01\x12-\n" +
+	"\aregions\x18\x06 \x03(\v2\x13.home.v1.DerpRegionR\aregionsB\x11\n" +
+	"\x0f_mapping_varies\"\x8d\x01\n" +
+	"\n" +
+	"DerpRegion\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\rR\x02id\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1d\n" +
+	"\n" +
+	"latency_us\x18\x04 \x01(\x03R\tlatencyUs\x12\x13\n" +
+	"\x05v4_us\x18\x05 \x01(\x03R\x04v4Us\x12\x13\n" +
+	"\x05v6_us\x18\x06 \x01(\x03R\x04v6Us\"\xe3\x01\n" +
+	"\rTailscalePeer\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\x12\x0e\n" +
+	"\x02os\x18\x03 \x01(\tR\x02os\x12\x16\n" +
+	"\x06online\x18\x04 \x01(\bR\x06online\x12\x16\n" +
+	"\x06active\x18\x05 \x01(\bR\x06active\x12\x12\n" +
+	"\x04path\x18\x06 \x01(\tR\x04path\x12\x12\n" +
+	"\x04derp\x18\a \x01(\tR\x04derp\x12\x1b\n" +
+	"\texit_node\x18\b \x01(\bR\bexitNode\x12\x1b\n" +
+	"\tlast_seen\x18\t \x01(\x03R\blastSeen\"\xbc\x01\n" +
 	"\x06Source\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12!\n" +
 	"\fupload_bytes\x18\x02 \x01(\x03R\vuploadBytes\x12%\n" +
@@ -941,28 +1429,30 @@ const file_home_proto_rawDesc = "" +
 	"candidates\x18\x03 \x03(\tR\n" +
 	"candidates\x12\x1a\n" +
 	"\bselected\x18\x04 \x01(\tR\bselected\x12!\n" +
-	"\fselected_udp\x18\x05 \x01(\tR\vselectedUdp\"\x94\x01\n" +
+	"\fselected_udp\x18\x05 \x01(\tR\vselectedUdp\"\x8a\x01\n" +
 	"\rTunnelCommand\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\tR\x06config\x12\x10\n" +
-	"\x03lan\x18\x03 \x01(\tR\x03lan\x12&\n" +
-	"\x04book\x18\x04 \x01(\v2\x12.home.v1.RouteBookR\x04book\x12\x19\n" +
-	"\blan_ipv6\x18\x05 \x03(\tR\alanIpv6\"_\n" +
+	"\x03lan\x18\x03 \x01(\tR\x03lan\x12\x19\n" +
+	"\blan_ipv6\x18\x05 \x03(\tR\alanIpv6\x12\x16\n" +
+	"\x06ticket\x18\x06 \x01(\fR\x06ticketJ\x04\b\x04\x10\x05\"9\n" +
 	"\vTunnelReply\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\x12*\n" +
-	"\atraffic\x18\x03 \x01(\v2\x10.home.v1.TrafficR\atraffic\"v\n" +
+	"\x05error\x18\x02 \x01(\tR\x05errorJ\x04\b\x03\x10\x04\"v\n" +
 	"\n" +
 	"RuleSource\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x16\n" +
 	"\x06number\x18\x02 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03mac\x18\x03 \x01(\tR\x03mac\x12\x14\n" +
 	"\x05match\x18\x04 \x01(\tR\x05match\x12\x14\n" +
-	"\x05value\x18\x05 \x01(\tR\x05value\"\xa8\x02\n" +
+	"\x05value\x18\x05 \x01(\tR\x05value\"\xb0\x03\n" +
 	"\tRouteBook\x12)\n" +
 	"\x05rules\x18\x01 \x03(\v2\x13.home.v1.RuleSourceR\x05rules\x126\n" +
 	"\x06manual\x18\x02 \x03(\v2\x1e.home.v1.RouteBook.ManualEntryR\x06manual\x12?\n" +
-	"\tneighbors\x18\x03 \x03(\v2!.home.v1.RouteBook.NeighborsEntryR\tneighbors\x1a9\n" +
+	"\tneighbors\x18\x03 \x03(\v2!.home.v1.RouteBook.NeighborsEntryR\tneighbors\x12#\n" +
+	"\rlocal_sources\x18\x04 \x03(\tR\flocalSources\x122\n" +
+	"\x15allow_endpoint_access\x18\x05 \x01(\bR\x13allowEndpointAccess\x12-\n" +
+	"\x12endpoint_protected\x18\x06 \x03(\tR\x11endpointProtected\x1a9\n" +
 	"\vManualEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
@@ -997,40 +1487,46 @@ func file_home_proto_rawDescGZIP() []byte {
 	return file_home_proto_rawDescData
 }
 
-var file_home_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_home_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_home_proto_goTypes = []any{
-	(*Traffic)(nil),       // 0: home.v1.Traffic
-	(*Source)(nil),        // 1: home.v1.Source
-	(*Flow)(nil),          // 2: home.v1.Flow
-	(*Group)(nil),         // 3: home.v1.Group
-	(*TunnelCommand)(nil), // 4: home.v1.TunnelCommand
-	(*TunnelReply)(nil),   // 5: home.v1.TunnelReply
-	(*RuleSource)(nil),    // 6: home.v1.RuleSource
-	(*RouteBook)(nil),     // 7: home.v1.RouteBook
-	(*TracedConfig)(nil),  // 8: home.v1.TracedConfig
-	(*RouteHop)(nil),      // 9: home.v1.RouteHop
-	(*RouteTrace)(nil),    // 10: home.v1.RouteTrace
-	nil,                   // 11: home.v1.RouteBook.ManualEntry
-	nil,                   // 12: home.v1.RouteBook.NeighborsEntry
+	(*Traffic)(nil),          // 0: home.v1.Traffic
+	(*TailscaleNetwork)(nil), // 1: home.v1.TailscaleNetwork
+	(*TailscaleReport)(nil),  // 2: home.v1.TailscaleReport
+	(*DerpRegion)(nil),       // 3: home.v1.DerpRegion
+	(*TailscalePeer)(nil),    // 4: home.v1.TailscalePeer
+	(*Source)(nil),           // 5: home.v1.Source
+	(*Flow)(nil),             // 6: home.v1.Flow
+	(*Group)(nil),            // 7: home.v1.Group
+	(*TunnelCommand)(nil),    // 8: home.v1.TunnelCommand
+	(*TunnelReply)(nil),      // 9: home.v1.TunnelReply
+	(*RuleSource)(nil),       // 10: home.v1.RuleSource
+	(*RouteBook)(nil),        // 11: home.v1.RouteBook
+	(*TracedConfig)(nil),     // 12: home.v1.TracedConfig
+	(*RouteHop)(nil),         // 13: home.v1.RouteHop
+	(*RouteTrace)(nil),       // 14: home.v1.RouteTrace
+	nil,                      // 15: home.v1.RouteBook.ManualEntry
+	nil,                      // 16: home.v1.RouteBook.NeighborsEntry
 }
 var file_home_proto_depIdxs = []int32{
-	1,  // 0: home.v1.Traffic.devices:type_name -> home.v1.Source
-	2,  // 1: home.v1.Traffic.connections:type_name -> home.v1.Flow
-	3,  // 2: home.v1.Traffic.groups:type_name -> home.v1.Group
-	10, // 3: home.v1.Flow.trace:type_name -> home.v1.RouteTrace
-	7,  // 4: home.v1.TunnelCommand.book:type_name -> home.v1.RouteBook
-	0,  // 5: home.v1.TunnelReply.traffic:type_name -> home.v1.Traffic
-	6,  // 6: home.v1.RouteBook.rules:type_name -> home.v1.RuleSource
-	11, // 7: home.v1.RouteBook.manual:type_name -> home.v1.RouteBook.ManualEntry
-	12, // 8: home.v1.RouteBook.neighbors:type_name -> home.v1.RouteBook.NeighborsEntry
-	7,  // 9: home.v1.TracedConfig.book:type_name -> home.v1.RouteBook
-	6,  // 10: home.v1.RouteTrace.rule:type_name -> home.v1.RuleSource
-	9,  // 11: home.v1.RouteTrace.hops:type_name -> home.v1.RouteHop
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	5,  // 0: home.v1.Traffic.devices:type_name -> home.v1.Source
+	6,  // 1: home.v1.Traffic.connections:type_name -> home.v1.Flow
+	7,  // 2: home.v1.Traffic.groups:type_name -> home.v1.Group
+	1,  // 3: home.v1.Traffic.tailscale:type_name -> home.v1.TailscaleNetwork
+	4,  // 4: home.v1.TailscaleNetwork.peers:type_name -> home.v1.TailscalePeer
+	2,  // 5: home.v1.TailscaleNetwork.report:type_name -> home.v1.TailscaleReport
+	3,  // 6: home.v1.TailscaleReport.regions:type_name -> home.v1.DerpRegion
+	14, // 7: home.v1.Flow.trace:type_name -> home.v1.RouteTrace
+	10, // 8: home.v1.RouteBook.rules:type_name -> home.v1.RuleSource
+	15, // 9: home.v1.RouteBook.manual:type_name -> home.v1.RouteBook.ManualEntry
+	16, // 10: home.v1.RouteBook.neighbors:type_name -> home.v1.RouteBook.NeighborsEntry
+	11, // 11: home.v1.TracedConfig.book:type_name -> home.v1.RouteBook
+	10, // 12: home.v1.RouteTrace.rule:type_name -> home.v1.RuleSource
+	13, // 13: home.v1.RouteTrace.hops:type_name -> home.v1.RouteHop
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_home_proto_init() }
@@ -1038,13 +1534,14 @@ func file_home_proto_init() {
 	if File_home_proto != nil {
 		return
 	}
+	file_home_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_home_proto_rawDesc), len(file_home_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

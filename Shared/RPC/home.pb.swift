@@ -8,6 +8,11 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -49,6 +54,173 @@ nonisolated struct HP_Traffic: Sendable {
   var dnsFailures: Int64 = 0
 
   var proxyFailures: Int64 = 0
+
+  /// Ephemeral and only returned to the authenticated manager, never logged.
+  var tailscaleLoginURL: String = String()
+
+  var tailscale: [HP_TailscaleNetwork] = []
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
+nonisolated struct HP_TailscaleNetwork: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var tag: String {
+    get {_storage._tag}
+    set {_uniqueStorage()._tag = newValue}
+  }
+
+  var state: String {
+    get {_storage._state}
+    set {_uniqueStorage()._state = newValue}
+  }
+
+  var network: String {
+    get {_storage._network}
+    set {_uniqueStorage()._network = newValue}
+  }
+
+  var hostname: String {
+    get {_storage._hostname}
+    set {_uniqueStorage()._hostname = newValue}
+  }
+
+  var addresses: [String] {
+    get {_storage._addresses}
+    set {_uniqueStorage()._addresses = newValue}
+  }
+
+  /// Preferred local relay, not a peer's path.
+  var homeDerp: String {
+    get {_storage._homeDerp}
+    set {_uniqueStorage()._homeDerp = newValue}
+  }
+
+  var peers: [HP_TailscalePeer] {
+    get {_storage._peers}
+    set {_uniqueStorage()._peers = newValue}
+  }
+
+  var exitNode: String {
+    get {_storage._exitNode}
+    set {_uniqueStorage()._exitNode = newValue}
+  }
+
+  var advertisedRoutes: [String] {
+    get {_storage._advertisedRoutes}
+    set {_uniqueStorage()._advertisedRoutes = newValue}
+  }
+
+  var totalPeers: Int32 {
+    get {_storage._totalPeers}
+    set {_uniqueStorage()._totalPeers = newValue}
+  }
+
+  var advertiseExitNode: Bool {
+    get {_storage._advertiseExitNode}
+    set {_uniqueStorage()._advertiseExitNode = newValue}
+  }
+
+  var report: HP_TailscaleReport {
+    get {_storage._report ?? HP_TailscaleReport()}
+    set {_uniqueStorage()._report = newValue}
+  }
+  /// Returns true if `report` has been explicitly set.
+  var hasReport: Bool {_storage._report != nil}
+  /// Clears the value of `report`. Subsequent reads from it will return its default value.
+  mutating func clearReport() {_uniqueStorage()._report = nil}
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// A read-only projection of Tailscale's last network check. Public
+/// addresses, NAT ports and control-plane URLs never enter this message.
+nonisolated struct HP_TailscaleReport: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var checkedAt: Int64 = 0
+
+  var udp: Bool = false
+
+  var ipv4: Bool = false
+
+  var ipv6: Bool = false
+
+  var mappingVaries: Bool {
+    get {_mappingVaries ?? false}
+    set {_mappingVaries = newValue}
+  }
+  /// Returns true if `mappingVaries` has been explicitly set.
+  var hasMappingVaries: Bool {self._mappingVaries != nil}
+  /// Clears the value of `mappingVaries`. Subsequent reads from it will return its default value.
+  mutating func clearMappingVaries() {self._mappingVaries = nil}
+
+  var regions: [HP_DerpRegion] = []
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+
+  fileprivate var _mappingVaries: Bool? = nil
+}
+
+nonisolated struct HP_DerpRegion: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var id: UInt32 = 0
+
+  var code: String = String()
+
+  var name: String = String()
+
+  var latencyUs: Int64 = 0
+
+  var v4Us: Int64 = 0
+
+  var v6Us: Int64 = 0
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+}
+
+nonisolated struct HP_TailscalePeer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var name: String = String()
+
+  var addresses: [String] = []
+
+  var os: String = String()
+
+  var online: Bool = false
+
+  var active: Bool = false
+
+  /// direct, peer-relay, derp or empty (unknown)
+  var path: String = String()
+
+  /// Only populated on an active DERP path.
+  var derp: String = String()
+
+  var exitNode: Bool = false
+
+  var lastSeen: Int64 = 0
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -174,26 +346,19 @@ nonisolated struct HP_TunnelCommand: Sendable {
 
   var action: String = String()
 
+  /// Address layout only. Never a proxy profile.
   var config: String = String()
 
   var lan: String = String()
 
-  var book: HP_RouteBook {
-    get {_book ?? HP_RouteBook()}
-    set {_book = newValue}
-  }
-  /// Returns true if `book` has been explicitly set.
-  var hasBook: Bool {self._book != nil}
-  /// Clears the value of `book`. Subsequent reads from it will return its default value.
-  mutating func clearBook() {self._book = nil}
-
   var lanIpv6: [String] = []
+
+  /// Single-use, only for start.
+  var ticket: Data = Data()
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
-
-  fileprivate var _book: HP_RouteBook? = nil
 }
 
 nonisolated struct HP_TunnelReply: Sendable {
@@ -205,20 +370,9 @@ nonisolated struct HP_TunnelReply: Sendable {
 
   var error: String = String()
 
-  var traffic: HP_Traffic {
-    get {_traffic ?? HP_Traffic()}
-    set {_traffic = newValue}
-  }
-  /// Returns true if `traffic` has been explicitly set.
-  var hasTraffic: Bool {self._traffic != nil}
-  /// Clears the value of `traffic`. Subsequent reads from it will return its default value.
-  mutating func clearTraffic() {self._traffic = nil}
-
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
-
-  fileprivate var _traffic: HP_Traffic? = nil
 }
 
 /// One entry per compiled rule. The source number follows the user's original
@@ -254,6 +408,14 @@ nonisolated struct HP_RouteBook: Sendable {
 
   /// IPv4 or IPv6 string -> canonical MAC
   var neighbors: Dictionary<String,String> = [:]
+
+  /// Reserved source IPs of the one Mac tunnel.
+  var localSources: [String] = []
+
+  var allowEndpointAccess: Bool = false
+
+  /// Local prefixes and addresses excluded from implicit transit.
+  var endpointProtected: [String] = []
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -334,7 +496,7 @@ fileprivate nonisolated let _protobuf_package = "home.v1"
 
 nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Traffic"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}upload_bytes\0\u{3}download_bytes\0\u{3}tcp_connections\0\u{3}udp_connections\0\u{1}devices\0\u{1}connections\0\u{3}current_node\0\u{1}groups\0\u{3}last_error\0\u{3}dns_failures\0\u{3}proxy_failures\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}upload_bytes\0\u{3}download_bytes\0\u{3}tcp_connections\0\u{3}udp_connections\0\u{1}devices\0\u{1}connections\0\u{3}current_node\0\u{1}groups\0\u{3}last_error\0\u{3}dns_failures\0\u{3}proxy_failures\0\u{3}tailscale_login_url\0\u{1}tailscale\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -354,6 +516,8 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 10: try { try decoder.decodeSingularStringField(value: &self.lastError) }()
       case 11: try { try decoder.decodeSingularInt64Field(value: &self.dnsFailures) }()
       case 12: try { try decoder.decodeSingularInt64Field(value: &self.proxyFailures) }()
+      case 13: try { try decoder.decodeSingularStringField(value: &self.tailscaleLoginURL) }()
+      case 14: try { try decoder.decodeRepeatedMessageField(value: &self.tailscale) }()
       default: break
       }
     }
@@ -396,6 +560,12 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if self.proxyFailures != 0 {
       try visitor.visitSingularInt64Field(value: self.proxyFailures, fieldNumber: 12)
     }
+    if !self.tailscaleLoginURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.tailscaleLoginURL, fieldNumber: 13)
+    }
+    if !self.tailscale.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.tailscale, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -412,6 +582,339 @@ nonisolated extension HP_Traffic: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.lastError != rhs.lastError {return false}
     if lhs.dnsFailures != rhs.dnsFailures {return false}
     if lhs.proxyFailures != rhs.proxyFailures {return false}
+    if lhs.tailscaleLoginURL != rhs.tailscaleLoginURL {return false}
+    if lhs.tailscale != rhs.tailscale {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension HP_TailscaleNetwork: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".TailscaleNetwork"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}tag\0\u{1}state\0\u{1}network\0\u{1}hostname\0\u{1}addresses\0\u{3}home_derp\0\u{1}peers\0\u{3}exit_node\0\u{3}advertised_routes\0\u{3}total_peers\0\u{3}advertise_exit_node\0\u{1}report\0")
+
+  fileprivate class _StorageClass {
+    var _tag: String = String()
+    var _state: String = String()
+    var _network: String = String()
+    var _hostname: String = String()
+    var _addresses: [String] = []
+    var _homeDerp: String = String()
+    var _peers: [HP_TailscalePeer] = []
+    var _exitNode: String = String()
+    var _advertisedRoutes: [String] = []
+    var _totalPeers: Int32 = 0
+    var _advertiseExitNode: Bool = false
+    var _report: HP_TailscaleReport? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _tag = source._tag
+      _state = source._state
+      _network = source._network
+      _hostname = source._hostname
+      _addresses = source._addresses
+      _homeDerp = source._homeDerp
+      _peers = source._peers
+      _exitNode = source._exitNode
+      _advertisedRoutes = source._advertisedRoutes
+      _totalPeers = source._totalPeers
+      _advertiseExitNode = source._advertiseExitNode
+      _report = source._report
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._tag) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._state) }()
+        case 3: try { try decoder.decodeSingularStringField(value: &_storage._network) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._hostname) }()
+        case 5: try { try decoder.decodeRepeatedStringField(value: &_storage._addresses) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._homeDerp) }()
+        case 7: try { try decoder.decodeRepeatedMessageField(value: &_storage._peers) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._exitNode) }()
+        case 9: try { try decoder.decodeRepeatedStringField(value: &_storage._advertisedRoutes) }()
+        case 10: try { try decoder.decodeSingularInt32Field(value: &_storage._totalPeers) }()
+        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._advertiseExitNode) }()
+        case 12: try { try decoder.decodeSingularMessageField(value: &_storage._report) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._tag.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._tag, fieldNumber: 1)
+      }
+      if !_storage._state.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._state, fieldNumber: 2)
+      }
+      if !_storage._network.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._network, fieldNumber: 3)
+      }
+      if !_storage._hostname.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._hostname, fieldNumber: 4)
+      }
+      if !_storage._addresses.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._addresses, fieldNumber: 5)
+      }
+      if !_storage._homeDerp.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._homeDerp, fieldNumber: 6)
+      }
+      if !_storage._peers.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._peers, fieldNumber: 7)
+      }
+      if !_storage._exitNode.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._exitNode, fieldNumber: 8)
+      }
+      if !_storage._advertisedRoutes.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._advertisedRoutes, fieldNumber: 9)
+      }
+      if _storage._totalPeers != 0 {
+        try visitor.visitSingularInt32Field(value: _storage._totalPeers, fieldNumber: 10)
+      }
+      if _storage._advertiseExitNode != false {
+        try visitor.visitSingularBoolField(value: _storage._advertiseExitNode, fieldNumber: 11)
+      }
+      try { if let v = _storage._report {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+      } }()
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: HP_TailscaleNetwork, rhs: HP_TailscaleNetwork) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._tag != rhs_storage._tag {return false}
+        if _storage._state != rhs_storage._state {return false}
+        if _storage._network != rhs_storage._network {return false}
+        if _storage._hostname != rhs_storage._hostname {return false}
+        if _storage._addresses != rhs_storage._addresses {return false}
+        if _storage._homeDerp != rhs_storage._homeDerp {return false}
+        if _storage._peers != rhs_storage._peers {return false}
+        if _storage._exitNode != rhs_storage._exitNode {return false}
+        if _storage._advertisedRoutes != rhs_storage._advertisedRoutes {return false}
+        if _storage._totalPeers != rhs_storage._totalPeers {return false}
+        if _storage._advertiseExitNode != rhs_storage._advertiseExitNode {return false}
+        if _storage._report != rhs_storage._report {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension HP_TailscaleReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".TailscaleReport"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}checked_at\0\u{1}udp\0\u{1}ipv4\0\u{1}ipv6\0\u{3}mapping_varies\0\u{1}regions\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.checkedAt) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.udp) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.ipv4) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.ipv6) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self._mappingVaries) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.regions) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.checkedAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.checkedAt, fieldNumber: 1)
+    }
+    if self.udp != false {
+      try visitor.visitSingularBoolField(value: self.udp, fieldNumber: 2)
+    }
+    if self.ipv4 != false {
+      try visitor.visitSingularBoolField(value: self.ipv4, fieldNumber: 3)
+    }
+    if self.ipv6 != false {
+      try visitor.visitSingularBoolField(value: self.ipv6, fieldNumber: 4)
+    }
+    try { if let v = self._mappingVaries {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
+    } }()
+    if !self.regions.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.regions, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: HP_TailscaleReport, rhs: HP_TailscaleReport) -> Bool {
+    if lhs.checkedAt != rhs.checkedAt {return false}
+    if lhs.udp != rhs.udp {return false}
+    if lhs.ipv4 != rhs.ipv4 {return false}
+    if lhs.ipv6 != rhs.ipv6 {return false}
+    if lhs._mappingVaries != rhs._mappingVaries {return false}
+    if lhs.regions != rhs.regions {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension HP_DerpRegion: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".DerpRegion"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}code\0\u{1}name\0\u{3}latency_us\0\u{3}v4_us\0\u{3}v6_us\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.code) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.latencyUs) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self.v4Us) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self.v6Us) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.id != 0 {
+      try visitor.visitSingularUInt32Field(value: self.id, fieldNumber: 1)
+    }
+    if !self.code.isEmpty {
+      try visitor.visitSingularStringField(value: self.code, fieldNumber: 2)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 3)
+    }
+    if self.latencyUs != 0 {
+      try visitor.visitSingularInt64Field(value: self.latencyUs, fieldNumber: 4)
+    }
+    if self.v4Us != 0 {
+      try visitor.visitSingularInt64Field(value: self.v4Us, fieldNumber: 5)
+    }
+    if self.v6Us != 0 {
+      try visitor.visitSingularInt64Field(value: self.v6Us, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: HP_DerpRegion, rhs: HP_DerpRegion) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.code != rhs.code {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.latencyUs != rhs.latencyUs {return false}
+    if lhs.v4Us != rhs.v4Us {return false}
+    if lhs.v6Us != rhs.v6Us {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension HP_TailscalePeer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".TailscalePeer"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}addresses\0\u{1}os\0\u{1}online\0\u{1}active\0\u{1}path\0\u{1}derp\0\u{3}exit_node\0\u{3}last_seen\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.addresses) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.os) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.online) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.active) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.derp) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.exitNode) }()
+      case 9: try { try decoder.decodeSingularInt64Field(value: &self.lastSeen) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if !self.addresses.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.addresses, fieldNumber: 2)
+    }
+    if !self.os.isEmpty {
+      try visitor.visitSingularStringField(value: self.os, fieldNumber: 3)
+    }
+    if self.online != false {
+      try visitor.visitSingularBoolField(value: self.online, fieldNumber: 4)
+    }
+    if self.active != false {
+      try visitor.visitSingularBoolField(value: self.active, fieldNumber: 5)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 6)
+    }
+    if !self.derp.isEmpty {
+      try visitor.visitSingularStringField(value: self.derp, fieldNumber: 7)
+    }
+    if self.exitNode != false {
+      try visitor.visitSingularBoolField(value: self.exitNode, fieldNumber: 8)
+    }
+    if self.lastSeen != 0 {
+      try visitor.visitSingularInt64Field(value: self.lastSeen, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: HP_TailscalePeer, rhs: HP_TailscalePeer) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.addresses != rhs.addresses {return false}
+    if lhs.os != rhs.os {return false}
+    if lhs.online != rhs.online {return false}
+    if lhs.active != rhs.active {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.derp != rhs.derp {return false}
+    if lhs.exitNode != rhs.exitNode {return false}
+    if lhs.lastSeen != rhs.lastSeen {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -659,7 +1162,7 @@ nonisolated extension HP_Group: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TunnelCommand"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}action\0\u{1}config\0\u{1}lan\0\u{1}book\0\u{3}lan_ipv6\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}action\0\u{1}config\0\u{1}lan\0\u{4}\u{2}lan_ipv6\0\u{1}ticket\0\u{c}\u{4}\u{1}")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -670,18 +1173,14 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 1: try { try decoder.decodeSingularStringField(value: &self.action) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.config) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.lan) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._book) }()
       case 5: try { try decoder.decodeRepeatedStringField(value: &self.lanIpv6) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.ticket) }()
       default: break
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.action.isEmpty {
       try visitor.visitSingularStringField(value: self.action, fieldNumber: 1)
     }
@@ -691,11 +1190,11 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
     if !self.lan.isEmpty {
       try visitor.visitSingularStringField(value: self.lan, fieldNumber: 3)
     }
-    try { if let v = self._book {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
     if !self.lanIpv6.isEmpty {
       try visitor.visitRepeatedStringField(value: self.lanIpv6, fieldNumber: 5)
+    }
+    if !self.ticket.isEmpty {
+      try visitor.visitSingularBytesField(value: self.ticket, fieldNumber: 6)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -704,8 +1203,8 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.action != rhs.action {return false}
     if lhs.config != rhs.config {return false}
     if lhs.lan != rhs.lan {return false}
-    if lhs._book != rhs._book {return false}
     if lhs.lanIpv6 != rhs.lanIpv6 {return false}
+    if lhs.ticket != rhs.ticket {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -713,7 +1212,7 @@ nonisolated extension HP_TunnelCommand: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension HP_TunnelReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TunnelReply"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ok\0\u{1}error\0\u{1}traffic\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ok\0\u{1}error\0\u{c}\u{3}\u{1}")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -723,33 +1222,24 @@ nonisolated extension HP_TunnelReply: SwiftProtobuf.Message, SwiftProtobuf._Mess
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularBoolField(value: &self.ok) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.error) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._traffic) }()
       default: break
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
     if self.ok != false {
       try visitor.visitSingularBoolField(value: self.ok, fieldNumber: 1)
     }
     if !self.error.isEmpty {
       try visitor.visitSingularStringField(value: self.error, fieldNumber: 2)
     }
-    try { if let v = self._traffic {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: HP_TunnelReply, rhs: HP_TunnelReply) -> Bool {
     if lhs.ok != rhs.ok {return false}
     if lhs.error != rhs.error {return false}
-    if lhs._traffic != rhs._traffic {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -807,7 +1297,7 @@ nonisolated extension HP_RuleSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".RouteBook"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rules\0\u{1}manual\0\u{1}neighbors\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rules\0\u{1}manual\0\u{1}neighbors\0\u{3}local_sources\0\u{3}allow_endpoint_access\0\u{3}endpoint_protected\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -818,6 +1308,9 @@ nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.rules) }()
       case 2: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.manual) }()
       case 3: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.neighbors) }()
+      case 4: try { try decoder.decodeRepeatedStringField(value: &self.localSources) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.allowEndpointAccess) }()
+      case 6: try { try decoder.decodeRepeatedStringField(value: &self.endpointProtected) }()
       default: break
       }
     }
@@ -833,6 +1326,15 @@ nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.neighbors.isEmpty {
       try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.neighbors, fieldNumber: 3)
     }
+    if !self.localSources.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.localSources, fieldNumber: 4)
+    }
+    if self.allowEndpointAccess != false {
+      try visitor.visitSingularBoolField(value: self.allowEndpointAccess, fieldNumber: 5)
+    }
+    if !self.endpointProtected.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.endpointProtected, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -840,6 +1342,9 @@ nonisolated extension HP_RouteBook: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs.rules != rhs.rules {return false}
     if lhs.manual != rhs.manual {return false}
     if lhs.neighbors != rhs.neighbors {return false}
+    if lhs.localSources != rhs.localSources {return false}
+    if lhs.allowEndpointAccess != rhs.allowEndpointAccess {return false}
+    if lhs.endpointProtected != rhs.endpointProtected {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
